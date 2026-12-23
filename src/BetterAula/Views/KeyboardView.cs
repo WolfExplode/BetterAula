@@ -12,12 +12,14 @@ namespace BetterAula.Views;
 internal sealed class KeyboardView : Border
 {
     private const double Unit = 58, Gap = 5;
-    private sealed record Cap(Border Border, TextBlock Main, TextBlock Sub);
+    private sealed record Cap(Border Border, Border Glow, TextBlock Main, TextBlock Sub);
 
     private readonly Canvas canvas = new() { Width = KeyLayout.Columns * Unit, Height = KeyLayout.Rows * Unit, Background = Brushes.Transparent };
     private readonly Dictionary<int, Cap> caps = [];
     private readonly Rectangle box = new() { Stroke = Ui.Brush("Accent"), StrokeThickness = 1, Fill = new SolidColorBrush(Color.FromArgb(36, 46, 197, 234)), Visibility = Visibility.Collapsed };
     private readonly HashSet<int> selected = [];
+    private IReadOnlySet<int> pressed = new HashSet<int>();
+    private IReadOnlyDictionary<int, double> depths = new Dictionary<int, double>();
     private HashSet<int> beforeDrag = [];
     private Point? dragFrom;
 
@@ -39,15 +41,16 @@ internal sealed class KeyboardView : Border
             StackPanel text = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(3, 0, 3, 0) };
             text.Children.Add(main);
             text.Children.Add(sub);
+            Border glow = new() { Background = Ui.Brush("Accent"), CornerRadius = new CornerRadius(5.5), Opacity = 0, IsHitTestVisible = false };
             Border cap = new()
             {
                 Width = key.Width * Unit - Gap, Height = Unit - Gap, CornerRadius = new CornerRadius(7), BorderThickness = new Thickness(1.5),
-                Child = text, Cursor = Cursors.Hand, Tag = key.Position
+                Child = new Grid { Children = { glow, text } }, Cursor = Cursors.Hand, Tag = key.Position
             };
             Canvas.SetLeft(cap, key.X * Unit + Gap / 2);
             Canvas.SetTop(cap, key.Row * Unit + Gap / 2);
             canvas.Children.Add(cap);
-            caps[key.Position] = new Cap(cap, main, sub);
+            caps[key.Position] = new Cap(cap, glow, main, sub);
         }
         canvas.Children.Add(box);
         Child = new Viewbox { Child = canvas, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both, MaxHeight = 420 };
@@ -82,6 +85,28 @@ internal sealed class KeyboardView : Border
             AutomationProperties.SetName(cap.Border, $"{key.Label} {main} {sub}");
         }
     }
+
+    /// <summary>
+    /// Fills each key from the top by how far down it is: dim, or bright while Windows sees it pressed. Keys missing from
+    /// <paramref name="down"/> can't be measured, so they light up whole while pressed. No fades or smoothing.
+    /// </summary>
+    public void ShowPressed(IEnumerable<int> keys, IReadOnlyDictionary<int, double> down)
+    {
+        HashSet<int> next = [.. keys];
+        foreach ((int key, Cap cap) in caps)
+        {
+            double depth = DepthOf(key, next, down);
+            bool on = next.Contains(key);
+            if (depth == DepthOf(key, pressed, depths) && on == pressed.Contains(key)) continue;
+            cap.Glow.Opacity = depth == 0 ? 0 : on ? 0.7 : 0.3;
+            cap.Glow.Clip = depth is 0 or 1 ? null : new RectangleGeometry(new Rect(0, 0, cap.Border.Width, (cap.Border.Height - 3) * depth));
+        }
+        pressed = next;
+        depths = down;
+    }
+
+    private static double DepthOf(int key, IReadOnlySet<int> on, IReadOnlyDictionary<int, double> down) =>
+        down.TryGetValue(key, out double depth) ? depth : on.Contains(key) ? 1 : 0;
 
     public void Select(IEnumerable<int> keys)
     {

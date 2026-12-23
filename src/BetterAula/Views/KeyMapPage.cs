@@ -1,6 +1,5 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using BetterAula.Core;
 using BetterAula.Services;
@@ -14,11 +13,8 @@ internal sealed class KeyMapPage : UserControl, IPage
     private readonly KeyboardService service;
     private readonly KeyboardView keys = new();
     private readonly TextBlock scope = Ui.Text("", "Body");
-    private readonly StackPanel list = new();
-    private readonly TextBox search = new();
-    private readonly CheckBox[] held;
     private readonly Button reset;
-    private readonly DockPanel picker = new();
+    private readonly ActionList picker = new();
     private int layer;
 
     public KeyMapPage(KeyboardService service)
@@ -41,22 +37,7 @@ internal sealed class KeyMapPage : UserControl, IPage
         scope.VerticalAlignment = VerticalAlignment.Center;
         bar.Children.Add(scope.With(new Thickness(16, 0, 0, 0)));
 
-        held = new[] { "Ctrl", "Shift", "Alt", "Win" }.Select(name => new CheckBox { Content = name, Style = Ui.Style("Switch"), Margin = new Thickness(18, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }).ToArray();
-        StackPanel combo = Ui.Row(0, Ui.Text("Hold with it:", "Body"));
-        combo.VerticalAlignment = VerticalAlignment.Center;
-        foreach (CheckBox modifier in held) { modifier.Click += (_, _) => FillList(); combo.Children.Add(modifier); }
-        DockPanel tools = new() { Margin = new Thickness(0, 0, 0, 10) };
-        DockPanel.SetDock(combo, Dock.Right);
-        tools.Children.Add(combo);
-        search.Width = 260;
-        search.TextChanged += (_, _) => FillList();
-        Grid searchBox = Ui.Placeholder(search, "Search keys and actions");
-        search.Padding = new Thickness(32, 7, 10, 7);
-        searchBox.HorizontalAlignment = HorizontalAlignment.Left;
-        tools.Children.Add(searchBox);
-        DockPanel.SetDock(tools, Dock.Top);
-        picker.Children.Add(tools);
-        picker.Children.Add(Ui.Scroll(list));
+        picker.Picked += code => Assign(_ => code);
 
         Grid page = new() { Margin = new Thickness(36, 16, 36, 28) };
         page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -71,33 +52,6 @@ internal sealed class KeyMapPage : UserControl, IPage
         Content = page;
 
         keys.SelectionChanged += Refresh;
-        FillList();
-    }
-
-    private KeyCodes.Modifiers Held => held.Select((box, i) => box.IsChecked == true ? (KeyCodes.Modifiers)(1 << i) : 0).Aggregate((a, b) => a | b);
-
-    private void FillList()
-    {
-        list.Children.Clear();
-        string filter = search.Text.Trim();
-        KeyCodes.Modifiers modifiers = Held;
-        foreach (IGrouping<string, KeyCodes.Entry> group in KeyCodes.All
-            .Where(e => (modifiers == 0 || KeyCodes.IsPlainKey(e.Code)) && (e.Name.Contains(filter, StringComparison.CurrentCultureIgnoreCase) || e.Group.Contains(filter, StringComparison.CurrentCultureIgnoreCase)))
-            .GroupBy(e => e.Group))
-        {
-            list.Children.Add(Ui.Text(group.Key.ToUpperInvariant(), "Overline").With(new Thickness(0, 6, 0, 6)));
-            WrapPanel row = new();
-            foreach (KeyCodes.Entry entry in group)
-            {
-                uint code = modifiers == 0 ? entry.Code : KeyCodes.Combo(modifiers, entry.Code);
-                Button pick = Ui.Button(entry.Name, () => Assign(_ => code));
-                pick.Padding = new Thickness(11, 6, 11, 6);
-                pick.MinWidth = 38;
-                row.Children.Add(pick.With(new Thickness(0, 0, 6, 6)));
-            }
-            list.Children.Add(row);
-        }
-        if (list.Children.Count == 0) list.Children.Add(Ui.Text("Nothing matches that search.", "Body"));
     }
 
     private async void Assign(Func<int, uint> code)
@@ -113,6 +67,8 @@ internal sealed class KeyMapPage : UserControl, IPage
         keys.Select(positions);
         Refresh();
     }
+
+    public KeyboardView? Keys => keys;
 
     public void Refresh()
     {

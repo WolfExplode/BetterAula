@@ -11,6 +11,7 @@ internal sealed class DemoKeyboard : IKeyboard
         public readonly Dictionary<int, RapidTrigger> RapidTrigger = KeyLayout.Positions.ToDictionary(p => p, _ => default(RapidTrigger));
         public readonly Dictionary<int, DeadZone> DeadZones = KeyLayout.Positions.ToDictionary(p => p, _ => new DeadZone(26, 25, 0, 0));
         public readonly Dictionary<int, Rgb> Colors = KeyLayout.Positions.ToDictionary(p => p, _ => default(Rgb));
+        public readonly Dictionary<int, AdvancedKey> Advanced = KeyLayout.Positions.ToDictionary(p => p, _ => AdvancedKey.None);
         public readonly Dictionary<int, uint>[] Keymaps = Enumerable.Range(0, 3).Select(_ => KeyLayout.Keys.ToDictionary(k => k.Position, k => k.FactoryCode)).ToArray();
         public readonly Dictionary<byte, Light> Lights = new()
         {
@@ -31,6 +32,9 @@ internal sealed class DemoKeyboard : IKeyboard
     public bool IgnoreWrites { get; set; }
     /// <summary>Throws on every call, like an unplugged keyboard.</summary>
     public bool Unplugged { get; set; }
+
+    /// <summary>How far down each key is, from 0 to 1; others are up. Null acts like a keyboard without calibration, which can't show depth.</summary>
+    public Dictionary<int, double>? Depths { get; set; }
 
     public string Firmware => "demo";
     public int UnitMicrometres => 10;
@@ -54,11 +58,23 @@ internal sealed class DemoKeyboard : IKeyboard
     public void WriteKeymap(byte layer, IReadOnlyDictionary<int, uint> values) => Put(Now.Keymaps[layer], values);
     public Dictionary<int, Rgb> ReadColors(IEnumerable<int> keys) => Pick(Now.Colors, keys);
     public void WriteColors(IReadOnlyDictionary<int, Rgb> values) => Put(Now.Colors, values);
+    public Dictionary<int, AdvancedKey> ReadAdvanced(IEnumerable<int> keys) => Pick(Now.Advanced, keys);
+    public void WriteAdvanced(IReadOnlyDictionary<int, AdvancedKey> values) => Put(Now.Advanced, values);
     public int ReadProfile() { _ = Now; return active; }
     public void WriteProfile(int slot) { _ = Now; active = slot; }
     public byte ReadSetting(byte zone) { _ = Now; return settings[zone]; }
     public void WriteSwitch(byte zone, bool on) { _ = Now; Writes++; if (!IgnoreWrites) settings[zone] = on ? (byte)1 : (byte)0; }
     public Light ReadLight(byte zone) => Now.Lights[zone];
     public void WriteLight(byte zone, Light value) { Slot now = Now; Writes++; if (!IgnoreWrites) now.Lights[zone] = value; }
+    public Dictionary<int, SensorRange> ReadSensorRanges(IEnumerable<int> keys)
+    {
+        _ = Now;
+        return keys.ToDictionary(k => k, _ => Depths is null ? default : new SensorRange(10000, 5000));
+    }
+    public Dictionary<int, int> ReadSensors(IEnumerable<int> keys)
+    {
+        _ = Now;
+        return keys.ToDictionary(k => k, k => 10000 - (int)(5000 * (Depths?.GetValueOrDefault(k) ?? 0)));
+    }
     public void Dispose() { }
 }

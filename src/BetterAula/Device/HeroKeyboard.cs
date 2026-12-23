@@ -1,3 +1,4 @@
+using BetterAula.Core;
 using static BetterAula.Device.HeroPacket;
 
 namespace BetterAula.Device;
@@ -24,12 +25,18 @@ internal interface IKeyboard : IDisposable
     void WriteKeymap(byte layer, IReadOnlyDictionary<int, uint> values);
     Dictionary<int, Rgb> ReadColors(IEnumerable<int> keys);
     void WriteColors(IReadOnlyDictionary<int, Rgb> values);
+    Dictionary<int, AdvancedKey> ReadAdvanced(IEnumerable<int> keys);
+    void WriteAdvanced(IReadOnlyDictionary<int, AdvancedKey> values);
     int ReadProfile();
     void WriteProfile(int slot);
     byte ReadSetting(byte zone);
     void WriteSwitch(byte zone, bool on);
     Light ReadLight(byte zone);
     void WriteLight(byte zone, Light value);
+    /// <summary>The saved calibration of each key's sensor.</summary>
+    Dictionary<int, SensorRange> ReadSensorRanges(IEnumerable<int> keys);
+    /// <summary>What each key's sensor reads right now.</summary>
+    Dictionary<int, int> ReadSensors(IEnumerable<int> keys);
 }
 
 /// <summary>
@@ -80,9 +87,12 @@ internal sealed class HeroKeyboard : IKeyboard
     // ── Transport ─────────────────────────────────────────────────────────────
 
     /// <summary>Sends one request and returns the 56 data bytes of its reply. Lengths in replies are unreliable, so callers use fixed offsets.</summary>
-    private byte[] Ask(byte command, byte zone = 0, ReadOnlySpan<byte> data = default, int count = 1, int index = 0)
+    private byte[] Ask(byte command, byte zone = 0, ReadOnlySpan<byte> data = default, int count = 1, int index = 0) =>
+        Exchange(Build(command, zone, data, count, index))[DataOffset..^1];
+
+    private byte[] Exchange(byte[] request)
     {
-        byte[] request = Build(command, zone, data, count, index);
+        byte command = request[1], zone = request[2];
         lock (gate)
         {
             for (int attempt = 0; attempt < 3; attempt++)
@@ -93,7 +103,7 @@ internal sealed class HeroKeyboard : IKeyboard
                 while (deadline - Environment.TickCount64 is long left and > 0)
                 {
                     if (device.Read((int)left) is not byte[] reply) break;
-                    if (IsValid(reply) && reply[1] == command && reply[2] == zone) return reply[DataOffset..^1];
+                    if (IsValid(reply) && reply[1] == command && reply[2] == zone) return reply;
                 }
             }
         }
@@ -162,6 +172,32 @@ internal sealed class HeroKeyboard : IKeyboard
             foreach ((int position, Rgb c) in parts[n]) { Put16(data, position); data.AddRange([c.R, c.G, c.B]); }
             Ask(0x06, 0, data.ToArray(), parts.Length, n);
         }
+    }
+
+    // ── Live key depth ────────────────────────────────────────────────────────
+    // Only 94 02 and 94 05 are safe here: 94 00 and 94 04 start and stop calibration, and 94 03 saves to the keyboard.
+
+    public Dictionary<int, SensorRange> ReadSensorRanges(IEnumerable<int> keys) =>
+        ReadKeys(0x94, 5, keys, 6, 9, (d, i) => new SensorRange(U16(d, i), U16(d, i + 2)));
+    /// <summary>The top bit is the scanner's own busy flag, not part of the reading.</summary>
+    public Dictionary<int, int> ReadSensors(IEnumerable<int> keys) => ReadKeys(0x94, 2, keys, 6, 9, (d, i) => U16(d, i) & 0x7FFF);
+
+    // ── Advanced keys (main layer) ────────────────────────────────────────────
+    // These packets carry the kind of key in the byte that is 0 everywhere else.
+
+    public Dictionary<int, AdvancedKey> ReadAdvanced(IEnumerable<int> keys) => keys.ToDictionary(key => key, key =>
+    {
+        byte[] reply = Exchange(Build(0x92, 0, [(byte)(key >> 8), (byte)key]));
+        return AdvancedKey.Parse(reply[3], reply.AsSpan(DataOffset, MaxData - 1));
+    });
+
+    public void WriteAdvanced(IReadOnlyDictionary<int, AdvancedKey> values)
+    {
+        if (values.Any(v => !v.Value.IsValidFor(v.Key))) throw new InvalidDataException("That kind of advanced key can't be written");
+        foreach (int key in values.Keys) Exchange(Build(0x12, 0, [(byte)(key >> 8), (byte)key, 0]));
+        // A snap tap pair is one record shared by both keys, so Distinct sends it once.
+        foreach (AdvancedKey value in values.Values.Where(v => v.Type != AdvancedType.None).Distinct())
+            Exchange(Build(0x12, 0, value.Bytes, type: (byte)value.Type));
     }
 
     // ── Board settings ────────────────────────────────────────────────────────

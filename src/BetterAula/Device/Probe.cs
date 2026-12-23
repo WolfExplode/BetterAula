@@ -9,8 +9,9 @@ internal static class Probe
     public static string Run()
     {
         StringBuilder text = new();
+        text.AppendLine($"Gamepad driver: {VirtualPad.DriverStatus()}");
         using HeroKeyboard? keyboard = HeroKeyboard.Open();
-        if (keyboard is null) return "No HERO keyboard found.";
+        if (keyboard is null) return text + "No HERO keyboard found.";
         text.AppendLine($"Model {keyboard.Uuid:x12}, firmware {keyboard.Firmware}, unit {keyboard.UnitMicrometres} um");
         void Line(string name, Func<object> read)
         {
@@ -34,7 +35,16 @@ internal static class Probe
         Table("Actuation", () => keyboard.ReadActuation(KeyLayout.Positions));
         Table("Rapid trigger", () => keyboard.ReadRapidTrigger(KeyLayout.Positions));
         Table("Dead zones", () => keyboard.ReadDeadZones(KeyLayout.Positions));
+        Table("Advanced keys", () => keyboard.ReadAdvanced(KeyLayout.Positions));
         Table("Colours", () => keyboard.ReadColors(KeyLayout.Positions));
+        Line("Sensors (key:released/bottom/now)", () =>
+        {
+            Dictionary<int, SensorRange> ranges = keyboard.ReadSensorRanges(KeyLayout.Positions);
+            System.Diagnostics.Stopwatch time = System.Diagnostics.Stopwatch.StartNew();
+            Dictionary<int, int> now = keyboard.ReadSensors(KeyLayout.Positions);
+            return $"{ranges.Count(r => r.Value.Usable)} usable, read in {time.ElapsedMilliseconds} ms\n    "
+                + string.Join(' ', ranges.Select(r => $"{r.Key}:{r.Value.Released}/{r.Value.Bottom}/{now[r.Key]}"));
+        });
         for (byte layer = 0; layer < 3; layer++)
         {
             byte current = layer;

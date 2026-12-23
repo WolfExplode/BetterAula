@@ -146,6 +146,8 @@ internal sealed class LightingPage : UserControl, IPage
 
     internal void ShowSide(bool showSide) { side = showSide; Refresh(); }
 
+    public KeyboardView? Keys => keys;
+
     public void Refresh()
     {
         BoardState? board = service.Board;

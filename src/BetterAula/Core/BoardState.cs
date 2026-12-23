@@ -5,8 +5,8 @@ using BetterAula.Device;
 namespace BetterAula.Core;
 
 /// <summary>
-/// Everything the app edits in the keyboard's active profile, as one immutable value. Editing, undo, reset and restoring a
-/// backup all work the same way: build the state you want and <see cref="Write"/> the differences.
+/// Everything the app edits in the keyboard's active profile, as one immutable value. Editing, undo, copying
+/// and linking all work the same way: build the state you want and <see cref="Write"/> the differences.
 /// </summary>
 internal sealed record BoardState
 {
@@ -20,6 +20,8 @@ internal sealed record BoardState
     public required ImmutableDictionary<int, DeadZone> DeadZones { get; init; }
     public required ImmutableDictionary<int, Rgb> Colors { get; init; }
     public required ImmutableArray<ImmutableDictionary<int, uint>> Keymaps { get; init; }
+    /// <summary>Main layer only.</summary>
+    public required ImmutableDictionary<int, AdvancedKey> Advanced { get; init; }
     public required Light MainLight { get; init; }
     public required Light SideLight { get; init; }
     public required bool WinLock { get; init; }
@@ -41,6 +43,7 @@ internal sealed record BoardState
             DeadZones = keyboard.ReadDeadZones(keys).ToImmutableDictionary(),
             Colors = keyboard.ReadColors(keys).ToImmutableDictionary(),
             Keymaps = [.. Enumerable.Range(0, LayerCount).Select(layer => keyboard.ReadKeymap((byte)layer, keys).ToImmutableDictionary())],
+            Advanced = keyboard.ReadAdvanced(keys).ToImmutableDictionary(),
             MainLight = keyboard.ReadLight(HeroKeyboard.MainLight),
             SideLight = keyboard.ReadLight(HeroKeyboard.SideLight),
             WinLock = keyboard.ReadSetting(HeroKeyboard.WinLock) == 1,
@@ -63,6 +66,7 @@ internal sealed record BoardState
             byte layer = (byte)i;
             Sync(current.Keymaps[i], Keymaps[i], v => keyboard.WriteKeymap(layer, v), k => keyboard.ReadKeymap(layer, k), "key assignment");
         }
+        Sync(current.Advanced, Advanced, keyboard.WriteAdvanced, keyboard.ReadAdvanced, "advanced key");
         SyncLight(HeroKeyboard.MainLight, current.MainLight, MainLight);
         SyncLight(HeroKeyboard.SideLight, current.SideLight, SideLight);
         SyncSwitch(HeroKeyboard.WinLock, current.WinLock, WinLock);
@@ -97,7 +101,7 @@ internal sealed record BoardState
     private static InvalidDataException NotKept(string what) => new($"The keyboard did not keep the new {what} value");
 
     /// <summary>
-    /// Rejects values the keyboard shouldn't be sent, such as those in a damaged backup. Values it already holds are let through,
+    /// Rejects values the keyboard shouldn't be sent, such as those in a damaged file. Values it already holds are let through,
     /// so an unexpected one never blocks editing the rest.
     /// </summary>
     public void Validate(BoardState current)
@@ -106,7 +110,8 @@ internal sealed record BoardState
         HashSet<int> keys = [.. KeyLayout.Positions];
         if (Keymaps.IsDefault || Keymaps.Length != LayerCount || Keymaps.Any(m => m is null || !keys.SetEquals(m.Keys))
             || Actuation is null || !keys.SetEquals(Actuation.Keys) || RapidTrigger is null || !keys.SetEquals(RapidTrigger.Keys)
-            || DeadZones is null || !keys.SetEquals(DeadZones.Keys) || Colors is null || !keys.SetEquals(Colors.Keys))
+            || DeadZones is null || !keys.SetEquals(DeadZones.Keys) || Colors is null || !keys.SetEquals(Colors.Keys)
+            || Advanced is null || !keys.SetEquals(Advanced.Keys))
             throw new InvalidDataException("These settings don't cover the 84 keys of this keyboard");
         int max = ToUnits(4.0);
         bool Bad(int distance) => distance < 0 || distance > max;
@@ -115,6 +120,9 @@ internal sealed record BoardState
                 && (Bad(v.Value.Press) || Bad(v.Value.Release) || v.Value.Mode != 0 && (v.Value.Press == 0 || v.Value.Release == 0)))
             || DeadZones.Any(v => v.Value != current.DeadZones[v.Key] && (Bad(v.Value.Top) || Bad(v.Value.Bottom))))
             throw new InvalidDataException("These settings contain a distance outside the key's travel");
+        if (Advanced.Any(v => v.Value != current.Advanced[v.Key] && (!v.Value.IsValidFor(v.Key)
+            || v.Value.Type == AdvancedType.SnapTap && Advanced[v.Value.AsSnapTap().First] != Advanced[v.Value.AsSnapTap().Second])))
+            throw new InvalidDataException("These settings contain an advanced key that can't be written");
         static bool BadLight(Light light, Light old, int effects, byte brightness) =>
             light != old && (light.Mode >= effects || light.Brightness > brightness || light.Speed > LightEffects.Speed);
         if (BadLight(MainLight, current.MainLight, LightEffects.Main.Length, LightEffects.MainBrightness)
@@ -163,9 +171,51 @@ internal sealed record BoardState
         Keymaps = Keymaps.SetItem(layer, Keymaps[layer].SetItems(keys.Select(k => KeyValuePair.Create(k, code(k)))))
     };
 
+    public BoardState WithAdvanced(int key, AdvancedKey value) => this with { Advanced = AdvancedKey.Set(Advanced, key, value) };
+
+    // ── Copying and linking ───────────────────────────────────────────────────
+    // WinLock, MacMode, Debounce and AutoCalibration are left out: they belong to the keyboard, not to a profile.
+
+    public BoardState WithSettingsOf(BoardState other) => this with
+    {
+        Actuation = other.Actuation, RapidTrigger = other.RapidTrigger, DeadZones = other.DeadZones, Colors = other.Colors, Keymaps = other.Keymaps,
+        Advanced = other.Advanced, MainLight = other.MainLight, SideLight = other.SideLight
+    };
+
+    /// <summary>
+    /// Follows a parent profile that changed from <paramref name="before"/> to <paramref name="now"/>: what this state still has in
+    /// common with the old parent takes the new value, and what differs is its own and stays.
+    /// </summary>
+    public BoardState Merge(BoardState before, BoardState now)
+    {
+        static ImmutableDictionary<int, T> Follow<T>(ImmutableDictionary<int, T> own, ImmutableDictionary<int, T> before, ImmutableDictionary<int, T> now) where T : struct =>
+            own.SetItems(now.Where(v => own[v.Key].Equals(before[v.Key])));
+        ImmutableDictionary<int, AdvancedKey> advanced = Follow(Advanced, before.Advanced, now.Advanced);
+        // Snap tap is one setting on two keys. If only one of them followed the parent, go back to what this state had, or to nothing.
+        while (advanced.FirstOrDefault(v => v.Value.Type == AdvancedType.SnapTap && v.Value.IsValidFor(v.Key)
+            && advanced[v.Value.AsSnapTap().First] != advanced[v.Value.AsSnapTap().Second]) is { Key: not 0 } half)
+            advanced = advanced.SetItem(half.Key, Advanced[half.Key] != half.Value ? Advanced[half.Key] : AdvancedKey.None);
+        return this with
+        {
+            Actuation = Follow(Actuation, before.Actuation, now.Actuation),
+            RapidTrigger = Follow(RapidTrigger, before.RapidTrigger, now.RapidTrigger),
+            DeadZones = Follow(DeadZones, before.DeadZones, now.DeadZones),
+            Colors = Follow(Colors, before.Colors, now.Colors),
+            Keymaps = [.. Keymaps.Select((map, layer) => Follow(map, before.Keymaps[layer], now.Keymaps[layer]))],
+            Advanced = advanced,
+            MainLight = MainLight == before.MainLight ? now.MainLight : MainLight,
+            SideLight = SideLight == before.SideLight ? now.SideLight : SideLight
+        };
+    }
+
+    /// <summary>How many keys have different settings, and whether the lighting effects do.</summary>
+    public (int Keys, bool Lighting) DifferencesFrom(BoardState other) =>
+        (KeyLayout.Positions.Count(k => Actuation[k] != other.Actuation[k] || RapidTrigger[k] != other.RapidTrigger[k] || DeadZones[k] != other.DeadZones[k]
+            || Colors[k] != other.Colors[k] || Advanced[k] != other.Advanced[k] || Keymaps.Where((map, layer) => map[k] != other.Keymaps[layer][k]).Any()),
+        MainLight != other.MainLight || SideLight != other.SideLight);
+
     // ── Files ─────────────────────────────────────────────────────────────────
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     public string ToJson() => JsonSerializer.Serialize(this, Json);
-    public static BoardState FromJson(string json) => JsonSerializer.Deserialize<BoardState>(json, Json) ?? throw new InvalidDataException("The file is empty");
 }

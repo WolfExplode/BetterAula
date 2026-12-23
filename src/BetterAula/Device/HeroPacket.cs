@@ -2,7 +2,7 @@ namespace BetterAula.Device;
 
 /// <summary>
 /// Framing for the HERO wired protocol. A 64-byte report: id 9, then a 63-byte payload of
-/// [0] command, [1] zone or layer, [2] 0, [3] packet count, [4] packet index, [5] data length, [6..61] data, [62] checksum.
+/// [0] command, [1] zone or layer, [2] advanced key type or 0, [3] packet count, [4] packet index, [5] data length, [6..61] data, [62] checksum.
 /// Reads set the command's high bit. Replies echo the command.
 /// </summary>
 internal static class HeroPacket
@@ -10,13 +10,14 @@ internal static class HeroPacket
     public const byte ReportId = 9;
     public const int Length = 64, DataOffset = 7, MaxData = 56;
 
-    public static byte[] Build(byte command, byte zone = 0, ReadOnlySpan<byte> data = default, int count = 1, int index = 0)
+    public static byte[] Build(byte command, byte zone = 0, ReadOnlySpan<byte> data = default, int count = 1, int index = 0, byte type = 0)
     {
         if (data.Length > MaxData) throw new ArgumentException($"A packet holds at most {MaxData} data bytes", nameof(data));
         byte[] report = new byte[Length];
         report[0] = ReportId;
         report[1] = command;
         report[2] = zone;
+        report[3] = type;
         report[4] = checked((byte)count);
         report[5] = checked((byte)index);
         report[6] = (byte)data.Length;

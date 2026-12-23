@@ -76,6 +76,8 @@ internal sealed class ActuationPage : UserControl, IPage
 
     internal void SelectKeys(params int[] positions) => keys.Select(positions);
 
+    public KeyboardView? Keys => keys;
+
     public void Refresh()
     {
         BoardState? board = service.Board;

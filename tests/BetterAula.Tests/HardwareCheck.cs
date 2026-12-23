@@ -20,6 +20,9 @@ internal static class HardwareCheck
             ("rapid trigger", start.WithRapidTrigger([f12], true, 0.5, 0.6)),
             ("dead zones", start.WithDeadZones([f12], true, 0.2, 0.2)),
             ("key map (Fn1 layer)", start.WithKey(2, [f12], _ => 0x45)),
+            ("snap tap", start.WithAdvanced(12, AdvancedKey.SnapTap(12, f12, SnapTapMode.LastWins))),
+            ("mod-tap", start.WithAdvanced(f12, AdvancedKey.ModTap(f12, 0x45, 0x10000, 250))),
+            ("toggle", start.WithAdvanced(f12, AdvancedKey.Toggle(f12, 0x45, 250))),
             ("key colours", start.WithColor([f12], new Rgb(10, 20, 30))),
             ("side light", start with { SideLight = start.SideLight with { Brightness = (byte)(start.SideLight.Brightness == 1 ? 2 : 1) } }),
             ("main light", start with { MainLight = start.MainLight with { Brightness = (byte)(start.MainLight.Brightness == 3 ? 4 : 3) } })
@@ -41,7 +44,7 @@ internal static class HardwareCheck
     private static bool Same(BoardState a, BoardState b)
     {
         static bool Equal<T>(IReadOnlyDictionary<int, T> x, IReadOnlyDictionary<int, T> y) where T : struct => x.Count == y.Count && x.All(v => y[v.Key].Equals(v.Value));
-        return Equal(a.Actuation, b.Actuation) && Equal(a.RapidTrigger, b.RapidTrigger) && Equal(a.DeadZones, b.DeadZones) && Equal(a.Colors, b.Colors)
+        return Equal(a.Actuation, b.Actuation) && Equal(a.RapidTrigger, b.RapidTrigger) && Equal(a.DeadZones, b.DeadZones) && Equal(a.Colors, b.Colors) && Equal(a.Advanced, b.Advanced)
             && a.Keymaps.Zip(b.Keymaps).All(m => Equal(m.First, m.Second)) && a.MainLight == b.MainLight && a.SideLight == b.SideLight
             && (a.WinLock, a.MacMode, a.Debounce, a.AutoCalibration) == (b.WinLock, b.MacMode, b.Debounce, b.AutoCalibration);
     }

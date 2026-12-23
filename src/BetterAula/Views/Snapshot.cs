@@ -16,7 +16,9 @@ internal static class Snapshot
         Directory.CreateDirectory(folder);
         bool present = false;
         KeyboardService service = new(() => present ? new DemoKeyboard() : null, Path.Combine(folder, "data"));
-        MainWindow window = new(service)
+        GamepadService gamepad = new(service, () => throw new DriverMissingException(), _ => throw new InvalidOperationException());
+        AppSettings settings = new(Path.Combine(folder, "data"));
+        MainWindow window = new(service, gamepad, settings, new ProfileSwitcher(service, settings, () => null))
         {
             Width = small ? 1040 : 1320, Height = small ? 680 : 840, WindowStartupLocation = WindowStartupLocation.Manual,
             Left = -30000, Top = 0, ShowActivated = false, ShowInTaskbar = false
@@ -27,7 +29,7 @@ internal static class Snapshot
         {
             for (int i = 0; i < 3; i++) await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             await Task.Delay(80);
-            Save(window, Path.Combine(folder, name + (small ? "-small" : "") + ".png"));
+            Save((FrameworkElement)window.Content, Path.Combine(folder, name + (small ? "-small" : "") + ".png"));
         }
 
         await Shot("disconnected");
@@ -40,10 +42,35 @@ internal static class Snapshot
         await Shot("actuation-selected");
         window.Page<ActuationPage>().SelectKeys(30, 31);
         await Shot("actuation-mixed");
+        ((IPage)window.Page<ActuationPage>()).Keys!.ShowPressed([44, 70], new Dictionary<int, double>());
+        await Shot("actuation-pressed");
+        // S and Space are registered; W and Fn are only part of the way down.
+        ((IPage)window.Page<ActuationPage>()).Keys!.ShowPressed([44, 70], KeyLayout.Positions.ToDictionary(k => k, k => k switch { 44 => 0.6, 70 => 1, 30 => 0.25, 72 => 0.8, _ => 0.0 }));
+        await Shot("actuation-depth");
         window.Navigate("Key map");
         await Shot("keymap");
         window.Page<KeyMapPage>().Show(0, 101);
         await Shot("keymap-selected");
+        await service.Edit(b => b.WithAdvanced(43, AdvancedKey.SnapTap(43, 45, SnapTapMode.LastWins)).WithAdvanced(42, AdvancedKey.ModTap(42, 0x29, 0x10000, 200)));
+        window.Navigate("Advanced keys");
+        await Shot("advanced");
+        window.Page<AdvancedPage>().Select(43);
+        await Shot("advanced-snaptap");
+        await service.Edit(AdvancedPreset.All.First(p => p.Name == "Auto-run").Apply);
+        window.Page<AdvancedPage>().Select(42);
+        await Shot("advanced-modtap");
+        window.Navigate("Gamepad");
+        await Shot("gamepad");
+        ((System.Windows.Controls.ScrollViewer)window.Page<GamepadPage>().Content).ScrollToEnd();
+        await Shot("gamepad-lower");
+        ((System.Windows.Controls.ScrollViewer)window.Page<GamepadPage>().Content).ScrollToTop();
+        window.Page<GamepadPage>().SelectKeys(30);
+        Dictionary<int, double> down = KeyLayout.Positions.ToDictionary(k => k, k => k switch { 30 => 0.8, 45 => 0.4, _ => 0.0 });
+        window.Page<GamepadPage>().ShowDepth(down);
+        ((IPage)window.Page<GamepadPage>()).Keys!.ShowPressed([30], down);
+        gamepad.Switch(true);
+        while (gamepad.On) await Task.Delay(20);
+        await Shot("gamepad-no-driver");
         window.Navigate("Lighting");
         await Shot("lighting");
         window.Page<LightingPage>().ShowSide(true);
@@ -52,23 +79,33 @@ internal static class Snapshot
         await service.Edit(b => (b with { MainLight = b.MainLight with { Mode = LightEffects.PerKey } })
             .WithColor(KeyLayout.Positions, new Rgb(0, 40, 90)).WithColor([30, 43, 44, 45], new Rgb(255, 180, 0)));
         await Shot("lighting-perkey");
-        service.BackUpNow();
         window.Navigate("Profiles");
         await Shot("profiles");
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        AppProfile notepad = service.AddProfile("Notepad", Path.Combine(windows, "notepad.exe"))!;
+        service.AddProfile("Registry Editor", Path.Combine(windows, "regedit.exe"));
+        await service.ChangeProfiles(p => p.Link(notepad.Id, p.Default!.Id));
+        await service.SelectProfile(notepad.Id);
+        await service.Edit(b => b.WithActuation([30, 31], 0.3));
+        window.Page<ProfilesPage>().Select(notepad.Id);
+        await Shot("profiles-linked");
+        Save(window.ProfileMenuForSnapshot(), Path.Combine(folder, "profile-menu" + (small ? "-small" : "") + ".png"));
+        await service.SelectOnboard(1);
+        await Shot("profiles-onboard");
         window.Navigate("Settings");
+        window.ShowUpdate(true);
         await Shot("settings");
         Application.Current.Shutdown();
     }
 
-    private static void Save(Window window, string path)
+    private static void Save(FrameworkElement root, string path)
     {
-        FrameworkElement root = (FrameworkElement)window.Content;
         RenderTargetBitmap bitmap = new((int)root.ActualWidth, (int)root.ActualHeight, 96, 96, PixelFormats.Pbgra32);
         DrawingVisual visual = new();
         using (DrawingContext context = visual.RenderOpen())
         {
             Rect area = new(0, 0, root.ActualWidth, root.ActualHeight);
-            context.DrawRectangle(window.Background, null, area);
+            context.DrawRectangle(Ui.Brush("Bg"), null, area);
             context.DrawRectangle(new VisualBrush(root), null, area);
         }
         bitmap.Render(visual);

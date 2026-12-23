@@ -12,11 +12,11 @@ internal enum ConnectionState { Disconnected, Connecting, Connected }
 /// </summary>
 internal sealed class KeyboardService(Func<IKeyboard?> open, string dataFolder) : IDisposable
 {
-    private const int AutomaticBackupsKept = 30;
     private readonly SemaphoreSlim turn = new(1, 1);
     private readonly Stack<BoardState> undo = new(), redo = new();
-    private readonly HashSet<int> backedUp = [];
     private IKeyboard? keyboard;
+    private DepthMeter? meter;
+    private bool depthFailed, syncFailed;
     private bool wanted = true, disposed;
 
     public event Action? Changed;
@@ -26,11 +26,19 @@ internal sealed class KeyboardService(Func<IKeyboard?> open, string dataFolder) 
     public string Detail { get; private set; } = "Looking for the keyboard…";
     /// <summary>What the keyboard holds, or null while it isn't connected.</summary>
     public BoardState? Board { get; private set; }
-    public int Profile { get; private set; }
+    /// <summary>The keyboard while it is connected and ready. Unlike the rest, safe to use from any thread, for reading only.</summary>
+    public IKeyboard? Live => Board is null ? null : keyboard;
+    /// <summary>The app's own profiles.</summary>
+    public ProfileStore Profiles { get; } = new(dataFolder);
+    /// <summary>The keyboard's active slot, 0 to 2.</summary>
+    public int Slot { get; private set; }
+    /// <summary>The keyboard uses a profile from its own memory instead of one of the app's.</summary>
+    public bool OnBoard => Board is not null && Slot != Profiles.HomeSlot;
+    public IEnumerable<int> OnboardSlots => Board is null ? [] : Enumerable.Range(0, 3).Where(slot => slot != Profiles.HomeSlot);
+    public string ProfileName => OnBoard ? $"Profile {Slot + 1}" : Profiles.Active?.Name ?? "";
     public string Firmware { get; private set; } = "";
     public int? PollingHz { get; private set; }
     public bool Busy { get; private set; }
-    public string BackupFolder => Path.Combine(dataFolder, "backups");
 
     // ── Connection ────────────────────────────────────────────────────────────
 
@@ -54,10 +62,11 @@ internal sealed class KeyboardService(Func<IKeyboard?> open, string dataFolder) 
                 IKeyboard? found = await Task.Run(open);
                 if (found is null) { SetState(ConnectionState.Disconnected, "Plug the keyboard in with its USB cable"); return; }
                 keyboard = found;
+                Profiles.Notice = message => Notice?.Invoke(message);
                 SetState(ConnectionState.Connecting, "Reading settings…");
                 await Load();
             }
-            else if (await Task.Run(keyboard.ReadProfile) != Profile) await Load();
+            else if (await Task.Run(keyboard.ReadProfile) != Slot) await Load();
         }
         catch (Exception error) when (error is not OutOfMemoryException) { Drop(error.Message); }
     });
@@ -65,21 +74,36 @@ internal sealed class KeyboardService(Func<IKeyboard?> open, string dataFolder) 
     private async Task Load()
     {
         IKeyboard source = keyboard!;
-        (BoardState board, int profile, byte polling) = await Task.Run(() =>
-            (BoardState.Read(source), source.ReadProfile(), source.ReadSetting(HeroKeyboard.Polling)));
+        (BoardState board, int slot, byte polling) = await Task.Run(() =>
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                int before = source.ReadProfile();
+                BoardState read = BoardState.Read(source);
+                // Switched with Fn while reading: that would be a mix of two profiles.
+                if (source.ReadProfile() == before) return (read, before, source.ReadSetting(HeroKeyboard.Polling));
+                if (attempt == 5) throw new IOException("The keyboard keeps switching profile");
+            }
+        });
+        if (!Profiles.Ready) Profiles.Start(slot, board);
+        if (slot == Profiles.HomeSlot) board = await Sync(source, board);
         undo.Clear();
         redo.Clear();
         Board = board;
-        Profile = profile;
+        Slot = slot;
         Firmware = source.Firmware;
         PollingHz = polling < HeroKeyboard.PollingHz.Length ? HeroKeyboard.PollingHz[polling] : null;
-        SetState(ConnectionState.Connected, $"Profile {profile + 1} · firmware {Firmware}");
+        Describe();
     }
+
+    private void Describe() => SetState(ConnectionState.Connected, $"{ProfileName} · firmware {Firmware}");
 
     private void Drop(string detail)
     {
         keyboard?.Dispose();
         keyboard = null;
+        meter = null;
+        depthFailed = syncFailed = false;
         Board = null;
         SetState(ConnectionState.Disconnected, detail);
     }
@@ -97,6 +121,179 @@ internal sealed class KeyboardService(Func<IKeyboard?> open, string dataFolder) 
         await turn.WaitAsync();
         try { if (!disposed) await job(); }
         finally { turn.Release(); }
+    }
+
+    // ── Profiles ──────────────────────────────────────────────────────────────
+
+    /// <summary>Uses one of the app's profiles. Without a keyboard it takes effect on the next connection.</summary>
+    public Task SelectProfile(string id) => InTurn(async () =>
+    {
+        if (Profiles.Find(id) is null || Profiles.Active?.Id == id && !OnBoard) return;
+        syncFailed = false;
+        Profiles.Activate(id);
+        await UseHomeSlot(keepUndo: false);
+    });
+
+    /// <summary>Uses a profile from the keyboard's own memory. Edits then change that slot.</summary>
+    public Task SelectOnboard(int slot) => InTurn(async () =>
+    {
+        if (keyboard is not IKeyboard target || slot == Slot) return;
+        try
+        {
+            await Task.Run(() => target.WriteProfile(slot));
+            await Load();
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { Notice?.Invoke(error.Message); Drop(error.Message); }
+    });
+
+    /// <summary>Changes the app's profiles, then the keyboard if that affects the active one.</summary>
+    public Task ChangeProfiles(Action<ProfileStore> change) => InTurn(async () =>
+    {
+        string? active = Profiles.Active?.Id;
+        change(Profiles);
+        if (Board is BoardState board && !OnBoard && Profiles.Active is AppProfile now && now.Settings.DifferencesFrom(board) != default)
+        {
+            syncFailed = false;
+            await UseHomeSlot(keepUndo: now.Id == active);
+        }
+        else Changed?.Invoke();
+    });
+
+    /// <summary>Replaces a profile's settings with an independent copy of another profile's.</summary>
+    public Task Copy(string from, string to) => ChangeProfiles(p => { if (p.Find(from) is AppProfile source) { p.Unlink(to); p.CopyFrom(to, source); } });
+
+    /// <summary>The same, from the keyboard's own memory, which has no gamepad settings.</summary>
+    public async Task<bool> CopyOnboard(int slot, string to)
+    {
+        if (await ReadOnboard(slot) is not BoardState settings) return false;
+        await ChangeProfiles(p =>
+        {
+            if (p.Find(to) is not AppProfile target) return;
+            p.Unlink(to);
+            p.Update(to, target.Settings.WithSettingsOf(settings));
+        });
+        return true;
+    }
+
+    /// <summary>Adds a profile for an application, starting with the settings in use now.</summary>
+    public AppProfile? AddProfile(string name, string app)
+    {
+        if ((OnBoard ? Board : Profiles.Active?.Settings) is not BoardState settings) { Notice?.Invoke("Connect the keyboard first"); return null; }
+        AppProfile added = Profiles.Add(name, app, settings);
+        Changed?.Invoke();
+        return added;
+    }
+
+    /// <summary>Puts the active profile on the keyboard.</summary>
+    private async Task UseHomeSlot(bool keepUndo)
+    {
+        if (keyboard is not IKeyboard source || Board is not BoardState board) { Changed?.Invoke(); return; }
+        Busy = true;
+        try
+        {
+            if (Slot == Profiles.HomeSlot && await Task.Run(source.ReadProfile) == Slot)
+            {
+                if (keepUndo) undo.Push(board); else undo.Clear();
+                redo.Clear();
+                Board = await Sync(source, board);
+            }
+            else
+            {
+                await Task.Run(() => source.WriteProfile(Profiles.HomeSlot));
+                await Load();
+            }
+            Describe();
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { Notice?.Invoke(error.Message); Drop(error.Message); }
+        finally { Busy = false; Changed?.Invoke(); }
+    }
+
+    /// <summary>Writes the active profile over what the home slot holds. Returns what the keyboard has afterwards.</summary>
+    private async Task<BoardState> Sync(IKeyboard source, BoardState board)
+    {
+        if (syncFailed || Profiles.Active is not AppProfile active) return board;
+        BoardState target = board.WithSettingsOf(active.Settings);
+        if (target.DifferencesFrom(board) == default) return board;
+        int home = Profiles.HomeSlot;
+        bool wasBusy = Busy;
+        Busy = true;
+        try
+        {
+            target.Validate(board);
+            await Task.Run(() =>
+            {
+                if (source.ReadProfile() != home) throw new IOException("the keyboard switched profile");
+                target.Write(source, board);
+            });
+            return target;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            syncFailed = true; // Until something changes, so a value the keyboard refuses isn't sent over and over.
+            Notice?.Invoke($"The keyboard could not take over {active.Name}: {error.Message}");
+            return await Task.Run(() => BoardState.Read(source));
+        }
+        finally { Busy = wasBusy; }
+    }
+
+    /// <summary>Reads a slot that isn't active. The keyboard only shows the active one, so this switches to it for a moment.</summary>
+    private async Task<BoardState?> ReadOnboard(int slot)
+    {
+        BoardState? result = null;
+        await InTurn(async () =>
+        {
+            if (keyboard is not IKeyboard source || Board is null) { Notice?.Invoke("Connect the keyboard first"); return; }
+            if (slot == Slot) { result = Board; return; }
+            int back = Slot;
+            Busy = true;
+            try
+            {
+                result = await Task.Run(() =>
+                {
+                    try
+                    {
+                        source.WriteProfile(slot);
+                        BoardState other = BoardState.Read(source);
+                        return source.ReadProfile() == slot ? other : throw new IOException("The keyboard switched profile. Try again.");
+                    }
+                    finally { source.WriteProfile(back); }
+                });
+            }
+            catch (Exception error) when (error is not OutOfMemoryException) { Notice?.Invoke(error.Message); Drop(error.Message); }
+            finally { Busy = false; Changed?.Invoke(); }
+        });
+        return result;
+    }
+
+    // ── Live key depth ────────────────────────────────────────────────────────
+
+    /// <summary>Makes the next <see cref="ReadDepth"/> fetch the calibration again; the keyboard can adjust it by itself.</summary>
+    public void RestartDepth() => meter = null;
+
+    /// <summary>
+    /// How far down each key is right now, from 0 to 1, without the keys that can't be measured. Doesn't wait for other work:
+    /// the keyboard answers one request at a time, so this fits in between.
+    /// </summary>
+    public async Task<IReadOnlyDictionary<int, double>> ReadDepth()
+    {
+        Dictionary<int, double> none = [];
+        if (keyboard is not IKeyboard source || Board is null || depthFailed) return none;
+        try
+        {
+            DepthMeter current = meter ?? await Task.Run(() => new DepthMeter(source.ReadSensorRanges(KeyLayout.Positions)));
+            IReadOnlyDictionary<int, double> depths = await Task.Run(() => current.Update(source.ReadSensors(KeyLayout.Positions)));
+            if (keyboard != source) return none;
+            meter = current;
+            return depths;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            if (keyboard != source) return none;
+            depthFailed = true; // Until the next connection.
+            await Tick(); // Disconnects if the keyboard is gone, which needs no message of its own.
+            if (keyboard == source) Notice?.Invoke("Live key depth is off: " + error.Message);
+            return none;
+        }
     }
 
     // ── Changes ───────────────────────────────────────────────────────────────
@@ -128,23 +325,18 @@ internal sealed class KeyboardService(Func<IKeyboard?> open, string dataFolder) 
             {
                 BoardState wantedState = edit(current);
                 wantedState.Validate(current);
-                int profile = Profile;
+                int slot = Slot;
                 // The profile may have been switched on the keyboard since the last check; never write one profile's settings into another.
-                if (await Task.Run(target.ReadProfile) != profile)
+                if (await Task.Run(target.ReadProfile) != slot)
                 {
                     await Load();
                     Notice?.Invoke("The keyboard switched profile, so nothing was changed. Try again.");
                     return;
                 }
-                if (!backedUp.Contains(profile))
-                {
-                    SaveBackup("auto", current);
-                    PruneAutomaticBackups();
-                    backedUp.Add(profile);
-                }
                 await Task.Run(() => wantedState.Write(target, current));
                 beforeCommit();
                 Board = wantedState;
+                if (!OnBoard && Profiles.Active is AppProfile active) Profiles.Update(active.Id, wantedState);
                 done = true;
             }
             catch (Exception error) when (error is not OutOfMemoryException)
@@ -157,61 +349,6 @@ internal sealed class KeyboardService(Func<IKeyboard?> open, string dataFolder) 
             finally { Busy = false; Changed?.Invoke(); }
         });
         return done;
-    }
-
-    public Task SelectProfile(int slot) => InTurn(async () =>
-    {
-        if (keyboard is not IKeyboard target || slot == Profile) return;
-        try
-        {
-            await Task.Run(() => target.WriteProfile(slot));
-            await Load();
-        }
-        catch (Exception error) when (error is not OutOfMemoryException) { Notice?.Invoke(error.Message); Drop(error.Message); }
-    });
-
-    // ── Backups ───────────────────────────────────────────────────────────────
-
-    public sealed record Backup(string Path, string Name, DateTime Saved, bool Automatic);
-
-    public IReadOnlyList<Backup> Backups() => !Directory.Exists(BackupFolder) ? [] :
-        new DirectoryInfo(BackupFolder).GetFiles("*.json").OrderByDescending(f => f.LastWriteTimeUtc)
-            .Select(f => new Backup(f.FullName, System.IO.Path.GetFileNameWithoutExtension(f.Name), f.LastWriteTime, f.Name.StartsWith("auto-", StringComparison.Ordinal))).ToList();
-
-    public void BackUpNow()
-    {
-        if (Board is not BoardState board) { Notice?.Invoke("Connect the keyboard first"); return; }
-        try { SaveBackup("manual", board); Notice?.Invoke("Backup saved"); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Notice?.Invoke("Could not save the backup: " + error.Message); }
-        Changed?.Invoke();
-    }
-
-    public async Task Restore(Backup backup)
-    {
-        BoardState saved;
-        try { saved = BoardState.FromJson(await File.ReadAllTextAsync(backup.Path)); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException)
-        {
-            Notice?.Invoke("Could not read that backup: " + error.Message);
-            return;
-        }
-        if (await Edit(_ => saved)) Notice?.Invoke($"Restored to profile {Profile + 1}");
-    }
-
-    private void SaveBackup(string kind, BoardState board)
-    {
-        Directory.CreateDirectory(BackupFolder);
-        string path = Path.Combine(BackupFolder, $"{kind}-profile{Profile + 1}-{DateTime.Now:yyyyMMdd-HHmmss-fff}.json");
-        File.WriteAllText(path, board.ToJson());
-    }
-
-    private void PruneAutomaticBackups()
-    {
-        // Always keep the very first one of each profile: it is how the keyboard was before this app touched it.
-        List<Backup> automatic = Backups().Where(b => b.Automatic).ToList();
-        HashSet<string> firsts = automatic.GroupBy(b => b.Name[..13]).Select(g => g.Last().Path).ToHashSet();
-        foreach (Backup old in automatic.Skip(AutomaticBackupsKept).Where(b => !firsts.Contains(b.Path)))
-            try { File.Delete(old.Path); } catch (IOException error) { Debug.WriteLine(error); }
     }
 
     public void Dispose()

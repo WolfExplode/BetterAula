@@ -10,12 +10,16 @@
     <AssemblyName>BetterAula</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <Version>0.1.0</Version>
+    <ApplicationIcon>Assets\BetterAula.ico</ApplicationIcon>
+    <Version>0.3.0</Version>
     <Product>BetterAula</Product>
     <Company>BetterAula</Company>
     <Description>Unofficial settings app for the AULA HERO 84 HE keyboard</Description>
   </PropertyGroup>
   <ItemGroup>
+    <Resource Include="Assets\BetterAula.ico" />
+    <Resource Include="Assets\logo-256.png" />
+    <PackageReference Include="Nefarius.ViGEm.Client" Version="1.21.256" />
     <InternalsVisibleTo Include="BetterAula.Tests" />
   </ItemGroup>
 </Project>
