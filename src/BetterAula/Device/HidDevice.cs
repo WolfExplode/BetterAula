@@ -7,30 +7,23 @@ namespace BetterAula.Device;
 /// <summary>Minimal Win32 HID access: enumeration by VID/PID/usage and overlapped report I/O with timeouts.</summary>
 internal sealed class HidDevice : IDisposable
 {
-    public string Path { get; }
-    public ushort UsagePage { get; }
-    public ushort Usage { get; }
-    public int InputLength { get; }
-    public int OutputLength { get; }
+    private readonly int inputLength, outputLength;
     private readonly SafeFileHandle handle;
     private readonly nint readBuffer, readOverlapped, readEvent;
     private readonly object writeGate = new();
     private bool disposed;
 
-    private HidDevice(string path, SafeFileHandle handle, HidCaps caps)
+    private HidDevice(SafeFileHandle handle, HidCaps caps)
     {
-        Path = path;
         this.handle = handle;
-        UsagePage = caps.UsagePage;
-        Usage = caps.Usage;
-        InputLength = caps.InputReportByteLength;
-        OutputLength = caps.OutputReportByteLength;
-        readBuffer = Marshal.AllocHGlobal(Math.Max(InputLength, 1));
+        inputLength = caps.InputReportByteLength;
+        outputLength = caps.OutputReportByteLength;
+        readBuffer = Marshal.AllocHGlobal(Math.Max(inputLength, 1));
         readOverlapped = Marshal.AllocHGlobal(Marshal.SizeOf<Overlapped>());
         readEvent = CreateEvent(nint.Zero, true, false, null);
     }
 
-    public sealed record Info(string Path, ushort VendorId, ushort ProductId, ushort UsagePage, ushort Usage);
+    public sealed record Info(string Path, ushort UsagePage, ushort Usage);
 
     /// <summary>Lists present HID interfaces for a vendor/product without opening them for I/O.</summary>
     public static List<Info> Enumerate(ushort vendorId, ushort productId)
@@ -46,13 +39,10 @@ internal sealed class HidDevice : IDisposable
             {
                 string? path = InterfacePath(set, ref data);
                 if (path is null || !path.Contains($"vid_{vendorId:x4}&pid_{productId:x4}", StringComparison.OrdinalIgnoreCase)) continue;
-                // Zero access is enough to read attributes and capabilities, even for devices opened exclusively.
+                // Zero access is enough to read capabilities, even for devices opened exclusively.
                 using SafeFileHandle probe = CreateFile(path, 0, 3, nint.Zero, 3, 0, nint.Zero);
                 if (probe.IsInvalid) continue;
-                if (!TryCaps(probe, out HidCaps caps)) continue;
-                HidAttributes attributes = new() { Size = Marshal.SizeOf<HidAttributes>() };
-                if (!HidD_GetAttributes(probe, ref attributes)) continue;
-                found.Add(new Info(path, attributes.VendorId, attributes.ProductId, caps.UsagePage, caps.Usage));
+                if (TryCaps(probe, out HidCaps caps)) found.Add(new Info(path, caps.UsagePage, caps.Usage));
             }
         }
         finally { SetupDiDestroyDeviceInfoList(set); }
@@ -69,7 +59,7 @@ internal sealed class HidDevice : IDisposable
             handle.Dispose();
             throw new IOException("Could not read the keyboard's HID capabilities");
         }
-        return new HidDevice(path, handle, caps);
+        return new HidDevice(handle, caps);
     }
 
     private static bool TryCaps(SafeFileHandle handle, out HidCaps caps)
@@ -100,7 +90,7 @@ internal sealed class HidDevice : IDisposable
         lock (writeGate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            byte[] padded = new byte[Math.Max(OutputLength, report.Length)];
+            byte[] padded = new byte[Math.Max(outputLength, report.Length)];
             report.CopyTo(padded);
             nint buffer = Marshal.AllocHGlobal(padded.Length);
             nint overlapped = Marshal.AllocHGlobal(Marshal.SizeOf<Overlapped>());
@@ -139,7 +129,7 @@ internal sealed class HidDevice : IDisposable
         ObjectDisposedException.ThrowIf(disposed, this);
         ResetEvent(readEvent);
         Marshal.StructureToPtr(new Overlapped { Event = readEvent }, readOverlapped, false);
-        if (!ReadFile(handle, readBuffer, InputLength, out _, readOverlapped))
+        if (!ReadFile(handle, readBuffer, inputLength, out _, readOverlapped))
         {
             int error = Marshal.GetLastWin32Error();
             if (error != 997) throw new Win32Exception(error, "The keyboard stopped responding");
@@ -160,13 +150,7 @@ internal sealed class HidDevice : IDisposable
     /// <summary>Discards input reports Windows has queued for this handle.</summary>
     public void Flush() => HidD_FlushQueue(handle);
 
-    /// <summary>Aborts in-flight I/O so a blocked reader returns. Call before joining the reader, then Dispose.</summary>
-    public void Cancel()
-    {
-        if (!handle.IsClosed) CancelIoEx(handle, nint.Zero);
-    }
-
-    /// <summary>Frees the handle and buffers. The reader thread must have exited first.</summary>
+    /// <summary>Frees the handle and buffers. No read may be in progress.</summary>
     public void Dispose()
     {
         lock (writeGate)
@@ -174,7 +158,6 @@ internal sealed class HidDevice : IDisposable
             if (disposed) return;
             disposed = true;
         }
-        Cancel();
         handle.Dispose();
         CloseHandle(readEvent);
         Marshal.FreeHGlobal(readOverlapped);
@@ -183,7 +166,6 @@ internal sealed class HidDevice : IDisposable
 
     [StructLayout(LayoutKind.Sequential)] private struct Overlapped { public nint Internal, InternalHigh; public uint Offset, OffsetHigh; public nint Event; }
     [StructLayout(LayoutKind.Sequential)] private struct DeviceInterfaceData { public int Size; public Guid ClassGuid; public int Flags; public nint Reserved; }
-    [StructLayout(LayoutKind.Sequential)] private struct HidAttributes { public int Size; public ushort VendorId, ProductId, Version; }
     [StructLayout(LayoutKind.Sequential)] private struct HidCaps
     {
         public ushort Usage, UsagePage, InputReportByteLength, OutputReportByteLength, FeatureReportByteLength;
@@ -193,7 +175,6 @@ internal sealed class HidDevice : IDisposable
     }
 
     [DllImport("hid.dll")] private static extern void HidD_GetHidGuid(out Guid guid);
-    [DllImport("hid.dll")] private static extern bool HidD_GetAttributes(SafeFileHandle device, ref HidAttributes attributes);
     [DllImport("hid.dll")] private static extern bool HidD_GetPreparsedData(SafeFileHandle device, out nint data);
     [DllImport("hid.dll")] private static extern bool HidD_FlushQueue(SafeFileHandle device);
     [DllImport("hid.dll")] private static extern bool HidD_FreePreparsedData(nint data);

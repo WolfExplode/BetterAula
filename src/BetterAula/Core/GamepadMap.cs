@@ -84,10 +84,15 @@ internal sealed record GamepadMap
     public GamepadMap With(IEnumerable<int> keys, PadInput? input) =>
         this with { Keys = input is PadInput value ? Keys.SetItems(keys.Select(k => KeyValuePair.Create(k, value))) : Keys.RemoveRange(keys) };
 
+    private static readonly PadButtons[] Bits = [.. Enum.GetValues<PadInput>().Select(i => Enum.TryParse(i.ToString(), out PadButtons bit) ? bit : PadButtons.None)];
+
+    /// <summary>The controller's bit for a button, or none for a stick direction or trigger.</summary>
+    public static PadButtons Bit(PadInput input) => Bits[(int)input];
+
     /// <summary>When several keys drive the same input the deepest one counts. Opposite directions cancel out.</summary>
     public PadState Compute(IReadOnlyDictionary<int, double> depths)
     {
-        Span<double> down = stackalloc double[24];
+        Span<double> down = stackalloc double[Bits.Length];
         down.Clear();
         foreach ((int key, PadInput input) in Keys)
             if (depths.TryGetValue(key, out double depth)) down[(int)input] = Math.Max(down[(int)input], depth);
@@ -100,15 +105,16 @@ internal sealed record GamepadMap
             double reach = Math.Max(1, Math.Sqrt(x * x + y * y));
             return ((short)Math.Round(x / reach * short.MaxValue), (short)Math.Round(y / reach * short.MaxValue));
         }
-        (short leftX, short leftY) = Stick(down[0], down[1], down[2], down[3]);
-        (short rightX, short rightY) = Stick(down[4], down[5], down[6], down[7]);
+        (short leftX, short leftY) = Stick(down[(int)PadInput.LeftUp], down[(int)PadInput.LeftDown], down[(int)PadInput.LeftLeft], down[(int)PadInput.LeftRight]);
+        (short rightX, short rightY) = Stick(down[(int)PadInput.RightUp], down[(int)PadInput.RightDown], down[(int)PadInput.RightLeft], down[(int)PadInput.RightRight]);
+        byte Trigger(double depth) => (byte)Math.Round(Output(depth) * 255);
         PadButtons buttons = PadButtons.None;
         for (PadInput input = PadInput.A; input <= PadInput.PadRight; input++)
-            if (down[(int)input] >= ButtonPoint) buttons |= Enum.Parse<PadButtons>(input.ToString());
-        return new PadState(leftX, leftY, rightX, rightY, (byte)Math.Round(Output(down[8]) * 255), (byte)Math.Round(Output(down[9]) * 255), buttons);
+            if (down[(int)input] >= ButtonPoint) buttons |= Bit(input);
+        return new PadState(leftX, leftY, rightX, rightY, Trigger(down[(int)PadInput.LeftTrigger]), Trigger(down[(int)PadInput.RightTrigger]), buttons);
     }
 
-    [JsonIgnore] public bool IsValid => Keys is not null && Keys.All(k => KeyLayout.Positions.Contains(k.Key) && Enum.IsDefined(k.Value))
+    [JsonIgnore] public bool IsValid => Keys is not null && Keys.All(k => KeyLayout.Has(k.Key) && Enum.IsDefined(k.Value))
         && Start is >= 0 and <= 0.4 && Full is >= 0.5 and <= 1 && Curve is >= 0.5 and <= 3 && ButtonPoint is >= 0.05 and <= 0.95;
 
     public string ToJson() => JsonSerializer.Serialize(this, Json);

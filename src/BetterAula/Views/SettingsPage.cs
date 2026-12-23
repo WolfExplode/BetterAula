@@ -37,9 +37,9 @@ internal sealed class SettingsPage : UserControl, IPage
             if (on && !Elevation.IsElevated && !restartElevated!())
             {
                 settings.Edit(o => o with { RunAsAdmin = false });
-                Toast("Not running as administrator: Windows' prompt was declined.");
+                Ui.Toast("Not running as administrator: Windows' prompt was declined.");
             }
-            else if (!on && Elevation.IsElevated) Toast("BetterAula stops running as administrator the next time it starts.");
+            else if (!on && Elevation.IsElevated) Ui.Toast("BetterAula stops running as administrator the next time it starts.");
         };
         tray = Switch(app, "Keep running in the tray when closed", "Automatic profile switching and the virtual controller only work while BetterAula runs.");
         tray.Click += (_, _) => { bool on = tray.IsChecked == true; settings.Edit(o => o with { CloseToTray = on }); };
@@ -71,10 +71,8 @@ internal sealed class SettingsPage : UserControl, IPage
     private void SetStartup(bool on)
     {
         try { AutoStart.Set(on, settings.Options.RunAsAdmin); }
-        catch (Exception error) { Toast("Could not change startup: " + error.Message); }
+        catch (Exception error) { Ui.Toast("Could not change startup: " + error.Message); }
     }
-
-    private void Toast(string text) => (Window.GetWindow(this) as MainWindow)?.ShowToast(text);
 
     private void AddSwitch(string title, string help, Func<BoardState, bool> get, Func<BoardState, bool, BoardState> set)
     {

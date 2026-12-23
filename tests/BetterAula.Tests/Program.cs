@@ -98,6 +98,7 @@ try
         Check(Blocked(0x11, false, true, 0x1A) && !Blocked(0x1E, false, true, 0x1A), "only the chosen keys are blocked");
         Check(!Blocked(0x11, false, false, 0x1A), "releases always go through");
         Check(Blocked(0x36, true, true, 0x200000) && Blocked(0x48, true, true, 0x52) && !Blocked(0x48, false, true, 0x52), "right Shift and the arrows are recognised");
+        Check(Blocked(0x45, true, true, 0x53) && !Blocked(0x20, true, true, 0x07) && !Blocked(0x30, true, true, 0x05), "media keys aren't mistaken for the letters that share their scan codes");
         Hotkey shortcut = new(System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Alt, System.Windows.Input.Key.G);
         Check(shortcut.IsUsable && shortcut.Name == "Ctrl+Alt+G" && shortcut.Codes.SetEquals([0x0Au, 0x10000u, 0x100000u, 0x40000u, 0x400000u]), "shortcut name and keys");
         Check(!new Hotkey(System.Windows.Input.ModifierKeys.Shift, System.Windows.Input.Key.G).IsUsable && new Hotkey(0, System.Windows.Input.Key.F8).IsUsable, "a shortcut can't take a typing key");
@@ -169,6 +170,8 @@ try
         Check(!await service.Undo() && notices.Contains("Nothing to undo"), "undo stops at the start");
         await service.Redo();
         Check(board.ReadActuation([30])[30].Distance == 50, "redo");
+        await service.Edit(b => b.WithActuation([30], 0.5));
+        Check(await service.Undo() && board.ReadActuation([30])[30].Distance == 100, "choosing the value a key already has doesn't use up an undo");
     }
     // Service: on-board memory
     {
@@ -268,6 +271,12 @@ try
         Check(again.Map == gamepad.Map && again.Map.Keys[30] == PadInput.RightTrigger && restarted.Profiles.Find(game.Id)!.Gamepad.On, "assignments are remembered");
         again.Switch(true);
         Check(await Soon(() => again.Status == PadStatus.DriverMissing) && !again.On, "a missing driver is reported");
+        KeyboardService late = new(() => new DemoKeyboard(), Path.Combine(data, "late"));
+        using GamepadService early = new(late, () => new FakePad(), Block);
+        early.Switch(true);
+        Check(early.Error.Length > 0, "the controller needs a keyboard first");
+        await late.Tick();
+        Check(early.Error == "", "and stops saying so once there is one");
     }
     // Gamepad settings from before profiles had their own
     {
@@ -388,6 +397,14 @@ try
         Check(again.State == ConnectionState.Connected && again.Board!.Actuation[40].Distance == 100 && notices.Last().Contains("could not take over"), "a refused profile is reported and shows the real values");
         board.IgnoreWrites = false;
         Check(store.Find(grandchild)!.Settings.Actuation[40].Distance == 300, "and the saved profile is kept");
+        await again.Edit(b => b.WithActuation([41], 0.9));
+        Check(store.Find(grandchild)!.Settings.Actuation is var refused && refused[40].Distance == 300 && refused[41].Distance == 90, "also when something else is edited afterwards");
+        board.WriteProfile(1);
+        await again.Tick();
+        board.WriteProfile(0);
+        await again.Tick();
+        Check(On(40) == 300 && On(41) == 90, "a refused profile is tried again after using another slot");
+        await again.ChangeProfiles(p => p.Update(grandchild, p.Find(grandchild)!.Settings.WithActuation([40], 1)));
         board.Unplugged = true;
         Check(!await again.CopyOnboard(1, main) && again.State == ConnectionState.Disconnected && !again.Busy, "unplugging while copying disconnects");
         await again.SelectProfile(main);

@@ -34,9 +34,13 @@ internal sealed class KeyBlocker : IDisposable
     }
 
     /// <summary>Releases always go through, so a key held while blocking starts can't get stuck down.</summary>
-    internal static bool Blocks(KeyPress press, Func<uint, bool> blocks) =>
-        // Windows marks right Shift as extended here, unlike in raw input.
-        press.Down && (ScanCodes.ToKeyCode(press.Scan, press.Extended) ?? ScanCodes.ToKeyCode(press.Scan, false)) is uint code && blocks(code);
+    internal static bool Blocks(KeyPress press, Func<uint, bool> blocks)
+    {
+        // Windows marks right Shift and Num Lock as extended here, unlike in raw input. Other unknown extended codes are media keys,
+        // which share their scan codes with letters.
+        bool extended = press.Extended && press.Scan is not (0x36 or 0x45);
+        return press.Down && ScanCodes.ToKeyCode(press.Scan, extended) is uint code && blocks(code);
+    }
 
     /// <summary>BetterAula itself still gets the keys, to show them and to type names.</summary>
     private static bool AppInFront()

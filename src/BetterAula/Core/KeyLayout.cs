@@ -24,6 +24,10 @@ internal static class KeyLayout
             (73, "Ctrl", 1, 0x100000), (76, "←", 1, 0x50), (75, "↓", 1, 0x51), (77, "→", 1, 0x4F)]);
 
     public static readonly int[] Positions = Keys.Select(k => k.Position).ToArray();
+    private static readonly Dictionary<int, BoardKey> ByPosition = Keys.ToDictionary(k => k.Position);
+
+    public static BoardKey At(int position) => ByPosition[position];
+    public static bool Has(int position) => ByPosition.ContainsKey(position);
 
     private static List<BoardKey> Build(params (int Position, string Label, double Width, uint Code)[][] rows)
     {

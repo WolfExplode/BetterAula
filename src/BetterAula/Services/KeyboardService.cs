@@ -10,14 +10,21 @@ internal enum ConnectionState { Disconnected, Connecting, Connected }
 /// <summary>
 /// Sits between the pages and the keyboard. All members are for the UI thread; keyboard I/O runs on worker threads, one job at a time.
 /// </summary>
-internal sealed class KeyboardService(Func<IKeyboard?> open, string dataFolder) : IDisposable
+internal sealed class KeyboardService : IDisposable
 {
+    private readonly Func<IKeyboard?> open;
     private readonly SemaphoreSlim turn = new(1, 1);
     private readonly Stack<BoardState> undo = new(), redo = new();
     private IKeyboard? keyboard;
     private DepthMeter? meter;
     private bool depthFailed, syncFailed;
     private bool wanted = true, disposed;
+
+    public KeyboardService(Func<IKeyboard?> open, string dataFolder)
+    {
+        this.open = open;
+        Profiles = new ProfileStore(dataFolder) { Notice = message => Notice?.Invoke(message) };
+    }
 
     public event Action? Changed;
     public event Action<string>? Notice;
@@ -29,7 +36,7 @@ internal sealed class KeyboardService(Func<IKeyboard?> open, string dataFolder) 
     /// <summary>The keyboard while it is connected and ready. Unlike the rest, safe to use from any thread, for reading only.</summary>
     public IKeyboard? Live => Board is null ? null : keyboard;
     /// <summary>The app's own profiles.</summary>
-    public ProfileStore Profiles { get; } = new(dataFolder);
+    public ProfileStore Profiles { get; }
     /// <summary>The keyboard's active slot, 0 to 2.</summary>
     public int Slot { get; private set; }
     /// <summary>The keyboard uses a profile from its own memory instead of one of the app's.</summary>
@@ -62,7 +69,6 @@ internal sealed class KeyboardService(Func<IKeyboard?> open, string dataFolder) 
                 IKeyboard? found = await Task.Run(open);
                 if (found is null) { SetState(ConnectionState.Disconnected, "Plug the keyboard in with its USB cable"); return; }
                 keyboard = found;
-                Profiles.Notice = message => Notice?.Invoke(message);
                 SetState(ConnectionState.Connecting, "Reading settings…");
                 await Load();
             }
@@ -87,6 +93,7 @@ internal sealed class KeyboardService(Func<IKeyboard?> open, string dataFolder) 
         });
         if (!Profiles.Ready) Profiles.Start(slot, board);
         if (slot == Profiles.HomeSlot) board = await Sync(source, board);
+        else syncFailed = false; // Coming back to the home slot is worth another try.
         undo.Clear();
         redo.Clear();
         Board = board;
@@ -299,9 +306,10 @@ internal sealed class KeyboardService(Func<IKeyboard?> open, string dataFolder) 
     // ── Changes ───────────────────────────────────────────────────────────────
 
     /// <summary>Changes the keyboard. <paramref name="edit"/> gets the current state, so quick edits in a row build on each other.</summary>
-    public Task<bool> Edit(Func<BoardState, BoardState> edit) => Apply(edit, () =>
+    public Task<bool> Edit(Func<BoardState, BoardState> edit) => Apply(edit, (before, after) =>
     {
-        undo.Push(Board!);
+        if (after.SameAs(before)) return; // Such as choosing the effect that is already on.
+        undo.Push(before);
         redo.Clear();
     });
 
@@ -311,10 +319,10 @@ internal sealed class KeyboardService(Func<IKeyboard?> open, string dataFolder) 
     private async Task<bool> Step(Stack<BoardState> from, Stack<BoardState> to, string name)
     {
         if (from.Count == 0) { Notice?.Invoke($"Nothing to {name}"); return false; }
-        return await Apply(current => from.Count > 0 ? from.Peek() : current, () => { if (from.Count > 0) { from.Pop(); to.Push(Board!); } });
+        return await Apply(current => from.Count > 0 ? from.Peek() : current, (before, _) => { if (from.Count > 0) { from.Pop(); to.Push(before); } });
     }
 
-    private async Task<bool> Apply(Func<BoardState, BoardState> edit, Action beforeCommit)
+    private async Task<bool> Apply(Func<BoardState, BoardState> edit, Action<BoardState, BoardState> remember)
     {
         bool done = false;
         await InTurn(async () =>
@@ -334,9 +342,10 @@ internal sealed class KeyboardService(Func<IKeyboard?> open, string dataFolder) 
                     return;
                 }
                 await Task.Run(() => wantedState.Write(target, current));
-                beforeCommit();
+                remember(current, wantedState);
                 Board = wantedState;
-                if (!OnBoard && Profiles.Active is AppProfile active) Profiles.Update(active.Id, wantedState);
+                // Only what changed: after a failed sync the keyboard doesn't hold the profile's other settings.
+                if (!OnBoard && Profiles.Active is AppProfile active) Profiles.Update(active.Id, wantedState.Merge(current, active.Settings));
                 done = true;
             }
             catch (Exception error) when (error is not OutOfMemoryException)

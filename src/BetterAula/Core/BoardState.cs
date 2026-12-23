@@ -214,6 +214,10 @@ internal sealed record BoardState
             || Colors[k] != other.Colors[k] || Advanced[k] != other.Advanced[k] || Keymaps.Where((map, layer) => map[k] != other.Keymaps[layer][k]).Any()),
         MainLight != other.MainLight || SideLight != other.SideLight);
 
+    /// <summary>Whether writing one over the other would change nothing.</summary>
+    public bool SameAs(BoardState other) => DifferencesFrom(other) == default
+        && (WinLock, MacMode, Debounce, AutoCalibration) == (other.WinLock, other.MacMode, other.Debounce, other.AutoCalibration);
+
     // ── Files ─────────────────────────────────────────────────────────────────
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };

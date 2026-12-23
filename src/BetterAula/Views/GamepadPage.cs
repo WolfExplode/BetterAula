@@ -177,7 +177,7 @@ internal sealed class GamepadPage : UserControl, IPage
         leftTrigger.Height = StickSize * state.LeftTrigger / 255;
         rightTrigger.Height = StickSize * state.RightTrigger / 255;
         pressed.Text = "Buttons: " + (state.Buttons == 0 ? "none"
-            : string.Join(", ", Enum.GetValues<PadInput>().Where(i => i >= PadInput.A && state.Buttons.HasFlag(Enum.Parse<PadButtons>(i.ToString()))).Select(GamepadMap.ShortName)));
+            : string.Join(", ", Enum.GetValues<PadInput>().Where(i => i >= PadInput.A && state.Buttons.HasFlag(GamepadMap.Bit(i))).Select(GamepadMap.ShortName)));
     }
 
     public void Refresh()

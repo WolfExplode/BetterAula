@@ -6,7 +6,7 @@ using BetterAula.Services;
 
 namespace BetterAula.Views;
 
-/// <summary>What each key sends, on the normal layer and while Fn is held.</summary>
+/// <summary>What each key sends, on the main layer and while Fn or Fn1 is held.</summary>
 internal sealed class KeyMapPage : UserControl, IPage
 {
     private static readonly string[] Layers = ["Main", "Fn", "Fn1"];
@@ -28,7 +28,7 @@ internal sealed class KeyMapPage : UserControl, IPage
             tab.Click += (_, _) => { layer = target; Refresh(); };
             tabs.Children.Add(tab);
         }
-        reset = Ui.Button("Reset to default", () => Assign(p => KeyLayout.Keys.First(k => k.Position == p).FactoryCode));
+        reset = Ui.Button("Reset to default", () => Assign(p => KeyLayout.At(p).FactoryCode));
         DockPanel bar = new() { Margin = new Thickness(0, 0, 0, 12) };
         Border tabHost = new() { Style = Ui.Style("SegmentHost"), Child = tabs };
         DockPanel.SetDock(reset, Dock.Right);

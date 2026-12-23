@@ -17,7 +17,7 @@ internal sealed class TrayIcon : IDisposable
 
     /// <summary>Left click or double click on the icon.</summary>
     public event Action? Activated;
-    /// <summary>Asked for menu items just before the menu opens. Return (text, enabled, checked, action) or null for a separator.</summary>
+    /// <summary>Asked for menu items just before the menu opens. Null is a separator.</summary>
     public Func<IEnumerable<MenuItem?>>? MenuItems { get; set; }
 
     public sealed record MenuItem(string Text, Action? Action, bool Enabled = true, bool Checked = false, IReadOnlyList<MenuItem?>? Children = null);
@@ -120,15 +120,16 @@ internal sealed class TrayIcon : IDisposable
         foreach (MenuItem? item in items)
         {
             if (item is null) { AppendMenu(menu, 0x0800, 0, null); continue; } // MF_SEPARATOR
+            string text = item.Text.Replace("&", "&&"); // A single one would underline the next letter instead.
             uint flags = (item.Enabled ? 0u : 0x0003u) | (item.Checked ? 0x0008u : 0u); // MF_GRAYED, MF_CHECKED
             if (item.Children is { Count: > 0 })
             {
                 nint child = Build(item.Children, actions);
-                AppendMenu(menu, flags | 0x0010, (nuint)child, item.Text); // MF_POPUP
+                AppendMenu(menu, flags | 0x0010, (nuint)child, text); // MF_POPUP
                 continue;
             }
             actions.Add(item.Action);
-            AppendMenu(menu, flags, (nuint)actions.Count, item.Text);
+            AppendMenu(menu, flags, (nuint)actions.Count, text);
         }
         return menu;
     }

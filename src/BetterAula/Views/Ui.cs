@@ -1,7 +1,5 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Runtime.InteropServices;
-using System.Windows.Interop;
 using System.Windows.Media;
 
 namespace BetterAula.Views;
@@ -12,16 +10,6 @@ internal static class Ui
     public static Brush Brush(string key) => (Brush)Application.Current.FindResource(key);
     public static Style Style(string key) => (Style)Application.Current.FindResource(key);
     public static FontFamily Font(string key) => (FontFamily)Application.Current.FindResource(key);
-
-    public static string? PickLaunchFile(Window? owner)
-    {
-        Microsoft.Win32.OpenFileDialog dialog = new()
-        {
-            Filter = "Applications and AutoHotkey scripts (*.exe;*.ahk)|*.exe;*.ahk|All files (*.*)|*.*",
-            Title = "Choose an application or AutoHotkey script"
-        };
-        return dialog.ShowDialog(owner) == true ? dialog.FileName : null;
-    }
 
     public static TextBlock Text(string text, string? style = null, double? size = null, string? color = null, bool bold = false, bool wrap = false)
     {
@@ -114,18 +102,6 @@ internal static class Ui
             Child = new TextBlock { Text = text, Foreground = Brush(foreground), FontSize = 10.5, FontWeight = FontWeights.Bold }
         };
 
-    /// <summary>A small square lightning-bolt marker (the Macros nav icon) used wherever a macro is referenced.</summary>
-    public static Border MacroMark() =>
-        new()
-        {
-            Width = 18, Height = 18, CornerRadius = new CornerRadius(4), Background = Brush("Hover"), VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock
-            {
-                Text = "", FontFamily = Font("Icons"), FontSize = 11,
-                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("Accent")
-            }
-        };
-
     /// <summary>Wraps a text box with a search glyph and placeholder text.</summary>
     public static Grid Placeholder(TextBox box, string placeholder)
     {
@@ -144,14 +120,8 @@ internal static class Ui
         return grid;
     }
 
-    /// <summary>Asks Windows 10 20H1+ / 11 for a dark title bar on a standard-chrome window.</summary>
-    public static void DarkTitleBar(Window window) => window.SourceInitialized += (_, _) =>
-    {
-        int enabled = 1;
-        _ = DwmSetWindowAttribute(new WindowInteropHelper(window).Handle, 20, ref enabled, sizeof(int));
-    };
-
-    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
+    /// <summary>Shows a short message in the main window, also from a page that is no longer on screen.</summary>
+    public static void Toast(string text) => (Application.Current.MainWindow as MainWindow)?.ShowToast(text);
 
     public static ScrollViewer Scroll(UIElement content) =>
         new() { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };

@@ -32,9 +32,10 @@ internal sealed class LightingPage : UserControl, IPage
         mainBright = new("Brightness", 0, LightEffects.MainBrightness, 1, "", "0");
         sideBright = new("Brightness", 0, LightEffects.SideBrightness, 1, "", "0");
         speed = new("Speed", 0, LightEffects.Speed, 1, "", "0");
-        mainBright.Committed += v => EditLight(l => l with { Brightness = (byte)v });
-        sideBright.Committed += v => EditLight(l => l with { Brightness = (byte)v });
-        speed.Committed += v => EditLight(l => l with { Speed = (byte)v });
+        // Rounded, because a typed value can have decimals.
+        mainBright.Committed += v => EditLight(l => l with { Brightness = (byte)Math.Round(v) });
+        sideBright.Committed += v => EditLight(l => l with { Brightness = (byte)Math.Round(v) });
+        speed.Committed += v => EditLight(l => l with { Speed = (byte)Math.Round(v) });
 
         StackPanel tabs = new() { Orientation = Orientation.Horizontal };
         foreach (bool isSide in new[] { false, true })

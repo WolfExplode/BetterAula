@@ -46,11 +46,7 @@ internal sealed class AppSettings
         AppOptions next = change(Options);
         if (next == Options) return;
         Options = next;
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, JsonSerializer.Serialize(next, Json));
-        }
+        try { SafeFile.Write(path, JsonSerializer.Serialize(next, Json)); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Notice?.Invoke("Could not save the settings: " + error.Message); }
         Changed?.Invoke();
     }

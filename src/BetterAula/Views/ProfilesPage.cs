@@ -151,8 +151,8 @@ internal sealed class ProfilesPage : UserControl, IPage
         if (service.OnBoard || profile.Id != profiles.Active?.Id) Action(Ui.Button("Use now", async () => await service.SelectProfile(profile.Id), "Btn", "\uE768"));
         Action(Menu("Copy settings from…", "Replace this profile's settings with an independent copy.", "\uE8C8",
         [
-            .. profiles.Profiles.Where(p => p.Id != profile.Id).Select(p => (p.Name, (Func<Task>)(async () => { await service.Copy(p.Id, profile.Id); Toast($"Copied {p.Name} into {profile.Name}"); }))),
-            .. service.OnboardSlots.Select(slot => ($"On-board profile {slot + 1}", (Func<Task>)(async () => { if (await service.CopyOnboard(slot, profile.Id)) Toast($"Copied on-board profile {slot + 1} into {profile.Name}"); })))
+            .. profiles.Profiles.Where(p => p.Id != profile.Id).Select(p => (p.Name, (Func<Task>)(async () => { await service.Copy(p.Id, profile.Id); Ui.Toast($"Copied {p.Name} into {profile.Name}"); }))),
+            .. service.OnboardSlots.Select(slot => ($"On-board profile {slot + 1}", (Func<Task>)(async () => { if (await service.CopyOnboard(slot, profile.Id)) Ui.Toast($"Copied on-board profile {slot + 1} into {profile.Name}"); })))
         ]));
         if (!profile.IsDefault) Action(Ui.DeleteButton("Remove", async () => await service.ChangeProfiles(p => p.Remove(profile.Id))));
         DockPanel.SetDock(actions, Dock.Right);
@@ -188,8 +188,6 @@ internal sealed class ProfilesPage : UserControl, IPage
         card.Tag = profile.Id;
         return card;
     }
-
-    private void Toast(string text) => ((MainWindow)Window.GetWindow(this)).ShowToast(text);
 
     private static Button Menu(string label, string tooltip, string? glyph, IReadOnlyList<(string Name, Func<Task> Choose)> options)
     {

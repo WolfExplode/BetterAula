@@ -62,7 +62,7 @@ internal sealed class AdvancedPage : UserControl, IPage
     /// <summary>The selected keys in board order, so a pair always reads the same way.</summary>
     private int[] Target => [.. KeyLayout.Keys.Where(k => keys.Selected.Contains(k.Position)).Select(k => k.Position)];
 
-    private static string Label(int position) => KeyLayout.Keys.First(k => k.Position == position).Label;
+    private static string Label(int position) => KeyLayout.At(position).Label;
 
     private static string KindName(AdvancedType type) => type switch
     {

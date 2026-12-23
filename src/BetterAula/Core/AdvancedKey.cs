@@ -77,7 +77,7 @@ internal readonly record struct AdvancedKey(AdvancedType Type, string Payload)
             };
         if (data[0] != 2 || data.Length != 6) return false;
         (int first, int second, _) = AsSnapTap();
-        return first != second && (key == first || key == second) && KeyLayout.Positions.Contains(first) && KeyLayout.Positions.Contains(second);
+        return first != second && (key == first || key == second) && KeyLayout.Has(first) && KeyLayout.Has(second);
     }
 
     /// <summary>Puts <paramref name="value"/> on its keys, first clearing what was there. Clearing half of a snap tap pair clears the other half too.</summary>

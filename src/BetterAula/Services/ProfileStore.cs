@@ -43,8 +43,10 @@ internal sealed class ProfileStore
             if (!File.Exists(path)) return;
             if (JsonSerializer.Deserialize<Saved>(File.ReadAllText(path)) is not { Profiles.Count: > 0, HomeSlot: >= 0 and < 3 } saved) throw new JsonException("Empty");
             foreach (AppProfile profile in saved.Profiles)
+            {
                 if (string.IsNullOrEmpty(profile.Id) || string.IsNullOrEmpty(profile.Name)) throw new JsonException("Unnamed profile");
-                else profile.Settings.Validate(profile.Settings);
+                profile.Settings.Validate(profile.Settings);
+            }
             if (saved.Profiles.Count(p => p.IsDefault) != 1 || saved.Profiles.DistinctBy(p => p.Id).Count() != saved.Profiles.Count) throw new JsonException("Mixed up profiles");
             (HomeSlot, activeId, profiles) = (saved.HomeSlot, saved.ActiveId, saved.Profiles);
             // Profiles saved before they had gamepad settings of their own.
@@ -176,13 +178,7 @@ internal sealed class ProfileStore
     private void Save()
     {
         if (path is null) { Notice?.Invoke("The saved profiles could not be read, so changes to profiles aren't being saved. Restart BetterAula to try again."); return; }
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            // Replaced in one go, so a crash can't leave half a file.
-            File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(new Saved(HomeSlot, activeId, profiles)));
-            File.Move(path + ".tmp", path, true);
-        }
+        try { SafeFile.Write(path, JsonSerializer.Serialize(new Saved(HomeSlot, activeId, profiles))); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Notice?.Invoke("Could not save the profiles: " + error.Message); }
     }
 }

@@ -53,6 +53,7 @@ internal sealed class GamepadService : IDisposable
         followed = active.Id;
         if (!switched && active.Gamepad == map) return;
         map = active.Gamepad;
+        if (switched) lock (gate) Error = ""; // It was about the previous profile, or about having none.
         if (switched || toggled) { if (map.On) Start(); else Stop(); }
         Changed?.Invoke();
     }
