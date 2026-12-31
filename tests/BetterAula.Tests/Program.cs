@@ -156,6 +156,146 @@ try
     BoardState odd = start with { MainLight = start.MainLight with { Mode = 25 } };
     Check(!Throws(() => odd.WithActuation([30], 1.5).Validate(odd)), "an unexpected value already on the board doesn't block other edits");
 
+    // Launching programs
+    {
+        string folder = Path.Combine(data, "launch");
+        HashSet<uint> none = [];
+        List<string> notices = [];
+        Launcher launcher = new(new AppSettings(folder), _ => throw new FileNotFoundException("gone"));
+        launcher.Notice += notices.Add;
+        Check(Launcher.Triggers.Distinct().Count() == 22 && KeyCodes.Name(Launcher.Triggers[0]) == "Ctrl+Shift+Alt+F1" && KeyCodes.Name(Launcher.Triggers[^1]) == "Ctrl+Shift+Alt+0", "launch shortcuts");
+        uint first = launcher.Add(@"C:\a.exe", none)!.Value;
+        Check(launcher.Add(@"c:\A.EXE", none) == first && launcher.Programs.Count == 1, "a program is listed once");
+        Check(launcher.Add(@"C:\b.exe", new HashSet<uint> { Launcher.Triggers[1] }) == Launcher.Triggers[2], "a shortcut some key already sends is skipped");
+        launcher.Pressed(100);
+        Check(notices.Count == 1 && notices[0].Contains("Could not open a"), "a program that can't be opened is reported");
+        launcher.Dispose();
+        Launcher again = new(new AppSettings(folder));
+        Check(again.Programs.Count == 2 && again.Programs[first] == @"C:\a.exe", "programs are remembered");
+        again.Remove(first);
+        Check(!again.Programs.ContainsKey(first), "programs can be removed");
+        again.Dispose();
+    }
+    // Brightness between steps
+    {
+        DemoKeyboard lamp = new();
+        BoardState lit = start with { SideLight = new Light(3, 0, new Rgb(0, 160, 255), 2, 1), MainLight = new Light(1, 0, new Rgb(200, 100, 0), 12, 2) };
+        lit.Write(lamp, BoardState.Read(lamp));
+        BoardState half = lit.WithBrightness(true, 0.5);
+        half.Write(lamp, lit);
+        Check(lamp.ReadLight(6) == new Light(3, 0, new Rgb(0, 80, 128), 1, 1) && half.SideLight.Color == new Rgb(0, 160, 255) && half.Brightness(true) == 0.5, "half a step dims the colour and keeps the chosen one");
+        BoardState full = half.WithBrightness(true, 3);
+        full.Write(lamp, half);
+        Check(lamp.ReadLight(6) == new Light(3, 0, new Rgb(0, 160, 255), 3, 1), "a whole step sends the chosen colour again");
+        Check(Math.Abs(lit.WithBrightness(false, 7.35).Brightness(false) - 7.35) < 1e-9 && lit.WithBrightness(false, 7.35).MainLight.Brightness == 8, "between steps the higher one is used");
+        Check(lit.WithBrightness(false, 0) is { MainLight.Brightness: 0, MainLevel: 1 }, "zero is off");
+        BoardState rainbow = lit with { MainLight = lit.MainLight with { Mode = 3 } };
+        Check(rainbow.WithBrightness(false, 7.4) is { MainLight.Brightness: 7, MainLevel: 1 }, "effects with their own colours keep whole steps");
+        BoardState painted = (lit with { MainLight = lit.MainLight with { Mode = LightEffects.PerKey } }).WithColor([30], new Rgb(200, 100, 50));
+        painted.WithBrightness(false, 0.5).Write(lamp, full);
+        Check(lamp.ReadColors([30])[30] == new Rgb(100, 50, 25), "per-key colours are dimmed too");
+        Check(half.Merge(lit, lit.WithBrightness(true, 4)).Brightness(true) == 0.5 && lit.Merge(lit, half).Brightness(true) == 0.5, "dimming is inherited with its light");
+        Check(half.DifferencesFrom(lit) == (0, true) && lit.WithSettingsOf(half).Brightness(true) == 0.5, "dimming counts as a lighting setting");
+        Check(System.Text.Json.JsonSerializer.Deserialize<BoardState>(half.ToJson())!.Brightness(true) == 0.5, "dimming survives saving");
+        System.Text.Json.Nodes.JsonObject old = System.Text.Json.Nodes.JsonNode.Parse(lit.ToJson())!.AsObject();
+        Check(old.Remove("MainLevel") && old.Remove("SideLevel") && System.Text.Json.JsonSerializer.Deserialize<BoardState>(old.ToJsonString())!.SideLevel == 1, "older files aren't dimmed");
+        Check(Throws(() => (lit with { SideLevel = double.NaN }).Validate(lit)) && Throws(() => (lit with { MainLevel = 2 }).Validate(lit)), "an impossible brightness is rejected");
+    }
+    // Service: a dimmed colour is remembered over a reconnect
+    {
+        (KeyboardService service, DemoKeyboard board, _) = await Connected("dimmed");
+        Rgb chosen = service.Board!.SideLight.Color;
+        await service.Edit(b => b.WithBrightness(true, 0.3));
+        service.Dispose();
+        KeyboardService again = new(() => board, Path.Combine(data, "dimmed"));
+        int writes = board.Writes;
+        await again.Tick();
+        Check(again.Board!.SideLight.Color == chosen && Math.Abs(again.Board.Brightness(true) - 0.3) < 1e-9 && board.Writes == writes, "the chosen colour comes back without writing anything");
+        await again.Edit(b => b.WithBrightness(true, 1));
+        Check(board.ReadLight(6).Color == chosen, "and undimming restores it");
+        again.Dispose();
+    }
+
+    // Twinkle Tray's schedule
+    {
+        const string points = """[{"time":"07:00","brightness":0,"softwareDim":30},{"time":"07:30","brightness":80,"softwareDim":0},{"time":"21:00","brightness":70},{"time":"23:00","brightness":0,"softwareDim":30}]""";
+        string Settings(string times, string rest = "") => $$"""{"adjustmentTimes":{{times}},"adjustmentTimeAnimate":true,"adjustmentTimeSpeed":"linear"{{rest}}}""";
+        DateTime Time(int hour, int minute = 0) => new(2026, 6, 21, hour, minute, 0, DateTimeKind.Local);
+        bool Near(double? value, double wanted, double within = 1e-6) => value is double v && Math.Abs(v - wanted) < within;
+        BrightnessSchedule linear = BrightnessSchedule.Parse(Settings(points));
+        Check(linear.Active && Near(linear.At(Time(7, 30)), 80) && Near(linear.At(Time(22)), 20) && Near(linear.At(Time(7, 15)), 25), "the schedule fades between its points");
+        Check(Near(linear.At(Time(23, 30)), -30) && Near(linear.At(Time(3)), -30), "and carries on past midnight");
+        BrightnessSchedule stepped = BrightnessSchedule.Parse($$"""{"adjustmentTimes":{{points}},"adjustmentTimeAnimate":true,"adjustmentTimeSpeed":"normal"}""");
+        Check(Near(stepped.At(Time(22)), 70) && Near(stepped.At(Time(3)), -30), "other speeds hold each point until the next");
+        Check(!BrightnessSchedule.Parse(Settings(points, ",\"adjustmentTimesActive\":false")).Active && !BrightnessSchedule.Parse("{}").Active, "a paused or missing schedule isn't active");
+        Check(Near(BrightnessSchedule.Parse(Settings("""[{"time":"12:00","brightness":40}]""")).At(Time(5)), 40), "one point applies all day");
+        Check(BrightnessSchedule.Parse(Settings("""[{"time":"soon","brightness":40},{"time":null},7]""")).At(Time(5)) is null, "damaged points are skipped");
+
+        // Sun times against SunCalc's own published test values, for 2013-03-05 at 50.5 N, 30.5 E.
+        DateTime day = new DateTime(2013, 3, 5, 0, 0, 0, DateTimeKind.Utc).ToLocalTime();
+        bool SunAt(string name, int offset, DateTime utc)
+        {
+            string times = $$"""[{"useSunCalc":true,"sunCalc":"{{name}}","sunCalcOffsetMinutes":{{offset}},"brightness":100},{"useSunCalc":true,"sunCalc":"{{name}}","sunCalcOffsetMinutes":{{offset - 1}},"brightness":0}]""";
+            BrightnessSchedule sun = BrightnessSchedule.Parse($$"""{"adjustmentTimes":{{times}},"adjustmentTimeLatitude":50.5,"adjustmentTimeLongitude":30.5}""");
+            DateTime local = day.Date + utc.ToLocalTime().TimeOfDay;
+            // The formulas depend a little on the time of day they are asked at, and by time zone that can be the day before, so allow three minutes either side.
+            return Enumerable.Range(-3, 7).Any(m => Near(sun.At(local.AddMinutes(offset + m)), 100) && Near(sun.At(local.AddMinutes(offset + m - 1)), 0));
+        }
+        Check(SunAt("sunrise", 0, new(2013, 3, 5, 4, 34, 0, DateTimeKind.Utc)) && SunAt("sunset", 0, new(2013, 3, 5, 15, 46, 0, DateTimeKind.Utc))
+            && SunAt("solarNoon", 0, new(2013, 3, 5, 10, 10, 0, DateTimeKind.Utc)) && SunAt("dusk", 30, new(2013, 3, 5, 16, 19, 0, DateTimeKind.Utc)), "sun times and offsets");
+        Check(BrightnessSchedule.Parse("""{"adjustmentTimes":[{"useSunCalc":true,"sunCalc":"sunset","brightness":5}],"adjustmentTimeLatitude":80}""").At(Time(12)) is null, "no sunset in a polar summer");
+
+        string folder = Path.Combine(data, "schedule"), file = Path.Combine(folder, "twinkle.json");
+        (KeyboardService service, DemoKeyboard board, List<string> notices) = await Connected("schedule");
+        await service.Edit(b => (b with { MainLight = new Light(1, 0, new Rgb(200, 100, 0), 20, 2), SideLight = new Light(3, 0, new Rgb(0, 160, 255), 4, 1) }).WithBrightness(false, 10));
+        AppSettings settings = new(folder);
+        DateTime now = Time(12);
+        ScheduledBrightness schedule = new(service, settings, file, () => now);
+        File.WriteAllText(file, Settings("""[{"time":"07:00","brightness":50},{"time":"22:00","brightness":0,"softwareDim":30}]""").Replace("linear", "normal"));
+        int writes = board.Writes;
+        await schedule.Check();
+        Check(board.Writes == writes, "nothing happens unless it is on");
+        settings.Edit(o => o with { FollowTwinkleTray = true });
+        await schedule.Check();
+        Check(board.ReadLight(HeroKeyboard.MainLight).Brightness == 5 && board.ReadLight(HeroKeyboard.SideLight).Brightness == 2, "the schedule dims both lights");
+        Check(service.Board!.Brightness(false) == 10 && service.Profiles.Active!.Settings.Brightness(false) == 10, "and leaves the chosen brightness alone");
+        writes = board.Writes;
+        await schedule.Check();
+        Check(board.Writes == writes, "an unchanged level writes nothing");
+        now = Time(23);
+        await schedule.Check();
+        Check(board.ReadLight(HeroKeyboard.MainLight) is { Brightness: 1, Color: { R: 200 } }, "at night the minimum is kept");
+        await service.Edit(b => b.WithBrightness(false, 20));
+        Check(board.ReadLight(HeroKeyboard.MainLight).Brightness == 2, "edits are dimmed too");
+        now = Time(12);
+        await schedule.Check();
+        await service.Undo();
+        Check(service.Board!.Brightness(false) == 10 && board.ReadLight(HeroKeyboard.MainLight).Brightness == 5, "undo keeps to the level of the moment, and the schedule takes no undo step");
+        await service.SelectOnboard(1);
+        writes = board.Writes;
+        await schedule.Check();
+        Check(board.Writes == writes && service.Board!.Dimming == 1, "on-board memory isn't dimmed");
+        await service.SelectProfile(service.Profiles.Active!.Id);
+        Check(board.ReadLight(HeroKeyboard.MainLight).Brightness == 5, "coming back is dimmed at once");
+        service.Dispose();
+
+        KeyboardService again = new(() => board, folder);
+        ScheduledBrightness resumed = new(again, settings, file, () => now);
+        writes = board.Writes;
+        await resumed.Check();
+        await again.Tick();
+        Check(board.Writes == writes && again.Board!.Brightness(false) == 10, "a restart neither flashes nor mistakes the dimmed light for the chosen one");
+        File.WriteAllText(file, "{ half");
+        File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddMinutes(1));
+        await resumed.Check();
+        Check(board.Writes == writes, "a file being saved doesn't disturb it");
+        File.WriteAllText(file, Settings(points, ",\"adjustmentTimesActive\":false"));
+        File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddMinutes(2));
+        await resumed.Check();
+        Check(board.ReadLight(HeroKeyboard.MainLight).Brightness == 10 && notices.Count == 0, "pausing it in Twinkle Tray brings the full brightness back");
+        again.Dispose();
+    }
+
     // Service: edit, undo, redo
     {
         (KeyboardService service, DemoKeyboard board, List<string> notices) = await Connected("edit");

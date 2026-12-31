@@ -26,6 +26,28 @@ internal static class KeyLayout
     public static readonly int[] Positions = Keys.Select(k => k.Position).ToArray();
     private static readonly Dictionary<int, BoardKey> ByPosition = Keys.ToDictionary(k => k.Position);
 
+    // What the keyboard's three slots all held on Fn and Fn1 before the app changed anything. Other keys send their own key there.
+    private static readonly Dictionary<int, uint> FnDefaults = new()
+    {
+        [2] = 0x2000194, [3] = 0x2000223, [4] = 0x200018A, [5] = 0x2000183, [6] = 0x20000B6, [7] = 0x20000B5, [8] = 0x20000CD, [9] = 0x20000B7,
+        [10] = 0x20000E9, [11] = 0x20000EA, [12] = 0x20000E2, [13] = 0x2000192, [98] = 0x700000B, [99] = 0x8020000, [102] = 0x8000000,
+        [43] = 0x700000E, [44] = 0x700000F, [52] = 0x47, [53] = 0x48, [56] = 0x8040001, [57] = 0x8020001, [58] = 0x8030001,
+        [59] = 0x9000000, [60] = 0x9000001, [61] = 0x9000002, [68] = 0x7000001, [70] = 0x7000004, [71] = 0x8000001,
+        [74] = 0x8030100, [75] = 0x8030200, [76] = 0x8040200, [77] = 0x8040100
+    };
+    private static readonly Dictionary<int, uint> Fn1Defaults = new()
+    {
+        [2] = 0x2000194, [3] = 0x2000223, [4] = 0x200018A, [5] = 0x2000183, [6] = 0x20000B6, [7] = 0x20000B5, [8] = 0x20000CD, [9] = 0x20000B7,
+        [10] = 0x20000EA, [11] = 0x20000E9, [12] = 0x20000E2, [13] = 0x2000192, [73] = 0xD010000
+    };
+
+    /// <summary>What a key sends on a layer (0 main, 1 Fn, 2 Fn1) from the factory.</summary>
+    public static uint DefaultCode(int layer, int position)
+    {
+        Dictionary<int, uint>? own = layer switch { 1 => FnDefaults, 2 => Fn1Defaults, _ => null };
+        return own is not null && own.TryGetValue(position, out uint code) ? code : At(position).FactoryCode;
+    }
+
     public static BoardKey At(int position) => ByPosition[position];
     public static bool Has(int position) => ByPosition.ContainsKey(position);
 

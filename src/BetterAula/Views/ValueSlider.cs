@@ -12,7 +12,7 @@ internal sealed class ValueSlider : StackPanel
 {
     private readonly Slider slider;
     private readonly TextBox box;
-    private readonly string format;
+    private string format;
     private bool updating, dragging, moved;
     private double? shown;
 
@@ -55,6 +55,15 @@ internal sealed class ValueSlider : StackPanel
     }
 
     private string Text(double value) => value.ToString(format, CultureInfo.CurrentCulture);
+
+    /// <summary>Changes how fine the slider is. Call before <see cref="Set"/>.</summary>
+    public void SetStep(double step, string newFormat)
+    {
+        if (dragging) return;
+        format = newFormat;
+        slider.TickFrequency = slider.SmallChange = step;
+        slider.LargeChange = step * 10;
+    }
 
     /// <summary>Shows a value, or a blank box when the selected keys differ (null).</summary>
     public void Set(double? value)

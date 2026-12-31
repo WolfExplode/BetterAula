@@ -19,6 +19,7 @@ internal sealed class KeyboardService : IDisposable
     private DepthMeter? meter;
     private bool depthFailed, syncFailed;
     private bool wanted = true, disposed;
+    private double dimming = 1;
 
     public KeyboardService(Func<IKeyboard?> open, string dataFolder)
     {
@@ -219,8 +220,8 @@ internal sealed class KeyboardService : IDisposable
     private async Task<BoardState> Sync(IKeyboard source, BoardState board)
     {
         if (syncFailed || Profiles.Active is not AppProfile active) return board;
-        BoardState target = board.WithSettingsOf(active.Settings);
-        if (target.DifferencesFrom(board) == default) return board;
+        BoardState target = board.WithSettingsOf(active.Settings) with { Dimming = dimming };
+        if (target.DifferencesFrom(board) == default && target.Dimming == board.Dimming) return board;
         int home = Profiles.HomeSlot;
         bool wasBusy = Busy;
         Busy = true;
@@ -313,6 +314,19 @@ internal sealed class KeyboardService : IDisposable
         redo.Clear();
     });
 
+    /// <summary>
+    /// Sends the lighting of the app's profiles at a share of its brightness, without changing the profiles. On-board memory is left
+    /// alone, because there the keyboard's copy is the only one.
+    /// </summary>
+    public Task SetDimming(double level)
+    {
+        dimming = level; // Also without a keyboard, for the next connection.
+        return Board is null || Board.Dimming == Wanted(Board) ? Task.CompletedTask : Apply(b => b, (_, _) => { }, quiet: true);
+    }
+
+    /// <summary>After a failed sync the board holds colours that are dimmed already.</summary>
+    private double Wanted(BoardState board) => OnBoard || syncFailed ? board.Dimming : dimming;
+
     public Task<bool> Undo() => Step(undo, redo, "undo");
     public Task<bool> Redo() => Step(redo, undo, "redo");
 
@@ -322,23 +336,23 @@ internal sealed class KeyboardService : IDisposable
         return await Apply(current => from.Count > 0 ? from.Peek() : current, (before, _) => { if (from.Count > 0) { from.Pop(); to.Push(before); } });
     }
 
-    private async Task<bool> Apply(Func<BoardState, BoardState> edit, Action<BoardState, BoardState> remember)
+    private async Task<bool> Apply(Func<BoardState, BoardState> edit, Action<BoardState, BoardState> remember, bool quiet = false)
     {
         bool done = false;
         await InTurn(async () =>
         {
-            if (keyboard is not IKeyboard target || Board is not BoardState current) { Notice?.Invoke("Connect the keyboard first"); return; }
+            if (keyboard is not IKeyboard target || Board is not BoardState current) { if (!quiet) Notice?.Invoke("Connect the keyboard first"); return; }
             Busy = true;
             try
             {
-                BoardState wantedState = edit(current);
+                BoardState wantedState = edit(current) with { Dimming = Wanted(current) };
                 wantedState.Validate(current);
                 int slot = Slot;
                 // The profile may have been switched on the keyboard since the last check; never write one profile's settings into another.
                 if (await Task.Run(target.ReadProfile) != slot)
                 {
                     await Load();
-                    Notice?.Invoke("The keyboard switched profile, so nothing was changed. Try again.");
+                    if (!quiet) Notice?.Invoke("The keyboard switched profile, so nothing was changed. Try again.");
                     return;
                 }
                 await Task.Run(() => wantedState.Write(target, current));

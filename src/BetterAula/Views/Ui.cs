@@ -11,6 +11,17 @@ internal static class Ui
     public static Style Style(string key) => (Style)Application.Current.FindResource(key);
     public static FontFamily Font(string key) => (FontFamily)Application.Current.FindResource(key);
 
+    public static string? PickLaunchFile(Window? owner)
+    {
+        Microsoft.Win32.OpenFileDialog dialog = new()
+        {
+            Filter = "Applications, shortcuts and scripts|*.exe;*.lnk;*.url;*.ahk;*.bat;*.cmd|All files (*.*)|*.*",
+            Title = "Choose what the key should open",
+            DereferenceLinks = false // A shortcut can hold arguments its program needs.
+        };
+        return dialog.ShowDialog(owner) == true ? dialog.FileName : null;
+    }
+
     public static TextBlock Text(string text, string? style = null, double? size = null, string? color = null, bool bold = false, bool wrap = false)
     {
         TextBlock block = new() { Text = text };

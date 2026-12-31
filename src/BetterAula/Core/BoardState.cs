@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using BetterAula.Device;
 
 namespace BetterAula.Core;
@@ -24,6 +25,17 @@ internal sealed record BoardState
     public required ImmutableDictionary<int, AdvancedKey> Advanced { get; init; }
     public required Light MainLight { get; init; }
     public required Light SideLight { get; init; }
+    /// <summary>
+    /// How far the colours are dimmed, from 0 to 1, for brightness between the keyboard's whole steps. The colours here are the chosen
+    /// ones and only the dimmed ones are written, so a state read from the keyboard has 1 and the dimmed colours.
+    /// </summary>
+    public double MainLevel { get; init; } = 1;
+    public double SideLevel { get; init; } = 1;
+    /// <summary>
+    /// How much of the chosen brightness is sent, from 0 to 1, for <see cref="Services.ScheduledBrightness"/>. It says what the keyboard
+    /// was sent and isn't a setting, so it is never saved, copied or compared.
+    /// </summary>
+    [JsonIgnore] public double Dimming { get; init; } = 1;
     public required bool WinLock { get; init; }
     public required bool MacMode { get; init; }
     public required bool Debounce { get; init; }
@@ -57,18 +69,20 @@ internal sealed record BoardState
     public void Write(IKeyboard keyboard, BoardState current)
     {
         Validate(current);
+        BoardState sent = Dimmed(), held = current.Dimmed();
         Sync(current.Actuation, Actuation, keyboard.WriteActuation, keyboard.ReadActuation, "actuation");
         Sync(current.RapidTrigger, RapidTrigger, keyboard.WriteRapidTrigger, keyboard.ReadRapidTrigger, "Rapid Trigger");
         Sync(current.DeadZones, DeadZones, keyboard.WriteDeadZones, keyboard.ReadDeadZones, "dead zone");
-        Sync(current.Colors, Colors, _ => keyboard.WriteColors(Colors), keyboard.ReadColors, "key colour");
+        ImmutableDictionary<int, Rgb> colors = sent.SentColors();
+        Sync(held.SentColors(), colors, _ => keyboard.WriteColors(colors), keyboard.ReadColors, "key colour");
         for (int i = 0; i < LayerCount; i++)
         {
             byte layer = (byte)i;
             Sync(current.Keymaps[i], Keymaps[i], v => keyboard.WriteKeymap(layer, v), k => keyboard.ReadKeymap(layer, k), "key assignment");
         }
         Sync(current.Advanced, Advanced, keyboard.WriteAdvanced, keyboard.ReadAdvanced, "advanced key");
-        SyncLight(HeroKeyboard.MainLight, current.MainLight, MainLight);
-        SyncLight(HeroKeyboard.SideLight, current.SideLight, SideLight);
+        SyncLight(HeroKeyboard.MainLight, held.SentLight(side: false), sent.SentLight(side: false));
+        SyncLight(HeroKeyboard.SideLight, held.SentLight(side: true), sent.SentLight(side: true));
         SyncSwitch(HeroKeyboard.WinLock, current.WinLock, WinLock);
         SyncSwitch(HeroKeyboard.MacMode, current.MacMode, MacMode);
         SyncSwitch(HeroKeyboard.Debounce, current.Debounce, Debounce);
@@ -87,6 +101,25 @@ internal sealed record BoardState
             if (keyboard.ReadSetting(zone) != (to ? 1 : 0)) throw NotKept("setting");
         }
     }
+
+    private static Rgb Dim(Rgb color, double level)
+    {
+        byte Part(byte value) => (byte)Math.Round(value * level);
+        return new Rgb(Part(color.R), Part(color.G), Part(color.B));
+    }
+
+    private BoardState Dimmed() => Dimming == 1 ? this
+        : WithBrightness(false, Brightness(false) * Dimming).WithBrightness(true, Brightness(true) * Dimming);
+
+    private Light SentLight(bool side)
+    {
+        Light light = side ? SideLight : MainLight;
+        return LightEffects.CanDim(light, side) ? light with { Color = Dim(light.Color, side ? SideLevel : MainLevel) } : light;
+    }
+
+    /// <summary>Dimmed only while the per-key effect shows them, so other brightness changes don't rewrite the whole table.</summary>
+    private ImmutableDictionary<int, Rgb> SentColors() =>
+        MainLight.Mode != LightEffects.PerKey || MainLevel == 1 ? Colors : Colors.ToImmutableDictionary(c => c.Key, c => Dim(c.Value, MainLevel));
 
     private static void Sync<T>(ImmutableDictionary<int, T> from, ImmutableDictionary<int, T> to,
         Action<IReadOnlyDictionary<int, T>> write, Func<IEnumerable<int>, Dictionary<int, T>> read, string what) where T : struct
@@ -128,6 +161,7 @@ internal sealed record BoardState
         if (BadLight(MainLight, current.MainLight, LightEffects.Main.Length, LightEffects.MainBrightness)
             || BadLight(SideLight, current.SideLight, LightEffects.Side.Length, LightEffects.SideBrightness))
             throw new InvalidDataException("These settings contain an unknown lighting value");
+        if (MainLevel is not (>= 0 and <= 1) || SideLevel is not (>= 0 and <= 1) || Dimming is not (>= 0 and <= 1)) throw new InvalidDataException("These settings contain an impossible brightness");
     }
 
     // ── Edits ─────────────────────────────────────────────────────────────────
@@ -166,6 +200,24 @@ internal sealed record BoardState
 
     public BoardState WithColor(IEnumerable<int> keys, Rgb color) => this with { Colors = Edit(Colors, keys, _ => color) };
 
+    /// <summary>Brightness in the keyboard's steps, with a fraction where the colour is dimmed.</summary>
+    public double Brightness(bool side)
+    {
+        Light light = side ? SideLight : MainLight;
+        return LightEffects.CanDim(light, side) ? light.Brightness * (side ? SideLevel : MainLevel) : light.Brightness;
+    }
+
+    /// <summary>Uses the next whole step up and dims the colour for the rest, or the nearest step for effects that make their own colours.</summary>
+    public BoardState WithBrightness(bool side, double value)
+    {
+        Light light = side ? SideLight : MainLight;
+        value = Math.Clamp(value, 0, side ? LightEffects.SideBrightness : LightEffects.MainBrightness);
+        bool dim = LightEffects.CanDim(light, side);
+        light = light with { Brightness = (byte)(dim ? Math.Ceiling(value) : Math.Round(value)) };
+        double level = dim && light.Brightness > 0 ? value / light.Brightness : 1;
+        return side ? this with { SideLight = light, SideLevel = level } : this with { MainLight = light, MainLevel = level };
+    }
+
     public BoardState WithKey(int layer, IEnumerable<int> keys, Func<int, uint> code) => this with
     {
         Keymaps = Keymaps.SetItem(layer, Keymaps[layer].SetItems(keys.Select(k => KeyValuePair.Create(k, code(k)))))
@@ -179,7 +231,7 @@ internal sealed record BoardState
     public BoardState WithSettingsOf(BoardState other) => this with
     {
         Actuation = other.Actuation, RapidTrigger = other.RapidTrigger, DeadZones = other.DeadZones, Colors = other.Colors, Keymaps = other.Keymaps,
-        Advanced = other.Advanced, MainLight = other.MainLight, SideLight = other.SideLight
+        Advanced = other.Advanced, MainLight = other.MainLight, SideLight = other.SideLight, MainLevel = other.MainLevel, SideLevel = other.SideLevel
     };
 
     /// <summary>
@@ -195,6 +247,8 @@ internal sealed record BoardState
         while (advanced.FirstOrDefault(v => v.Value.Type == AdvancedType.SnapTap && v.Value.IsValidFor(v.Key)
             && advanced[v.Value.AsSnapTap().First] != advanced[v.Value.AsSnapTap().Second]) is { Key: not 0 } half)
             advanced = advanced.SetItem(half.Key, Advanced[half.Key] != half.Value ? Advanced[half.Key] : AdvancedKey.None);
+        // A light and its dimming are one setting.
+        bool followMain = (MainLight, MainLevel) == (before.MainLight, before.MainLevel), followSide = (SideLight, SideLevel) == (before.SideLight, before.SideLevel);
         return this with
         {
             Actuation = Follow(Actuation, before.Actuation, now.Actuation),
@@ -203,8 +257,10 @@ internal sealed record BoardState
             Colors = Follow(Colors, before.Colors, now.Colors),
             Keymaps = [.. Keymaps.Select((map, layer) => Follow(map, before.Keymaps[layer], now.Keymaps[layer]))],
             Advanced = advanced,
-            MainLight = MainLight == before.MainLight ? now.MainLight : MainLight,
-            SideLight = SideLight == before.SideLight ? now.SideLight : SideLight
+            MainLight = followMain ? now.MainLight : MainLight,
+            MainLevel = followMain ? now.MainLevel : MainLevel,
+            SideLight = followSide ? now.SideLight : SideLight,
+            SideLevel = followSide ? now.SideLevel : SideLevel
         };
     }
 
@@ -212,7 +268,7 @@ internal sealed record BoardState
     public (int Keys, bool Lighting) DifferencesFrom(BoardState other) =>
         (KeyLayout.Positions.Count(k => Actuation[k] != other.Actuation[k] || RapidTrigger[k] != other.RapidTrigger[k] || DeadZones[k] != other.DeadZones[k]
             || Colors[k] != other.Colors[k] || Advanced[k] != other.Advanced[k] || Keymaps.Where((map, layer) => map[k] != other.Keymaps[layer][k]).Any()),
-        MainLight != other.MainLight || SideLight != other.SideLight);
+        (MainLight, SideLight, MainLevel, SideLevel) != (other.MainLight, other.SideLight, other.MainLevel, other.SideLevel));
 
     /// <summary>Whether writing one over the other would change nothing.</summary>
     public bool SameAs(BoardState other) => DifferencesFrom(other) == default

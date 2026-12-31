@@ -24,17 +24,24 @@ internal sealed class LightingPage : UserControl, IPage
     private readonly TextBlock scope = Ui.Text("", "Body", wrap: true);
     private readonly ValueSlider mainBright, sideBright, speed;
     private readonly Grid cards = new();
+    private readonly AppSettings settings;
+    private readonly ScheduledBrightness schedule;
+    private readonly CheckBox follow = new() { Style = Ui.Style("Switch"), Content = "Follow Twinkle Tray's schedule" };
+    private readonly ValueSlider minimum = new("Never dim below", 0, 100, 1, "%", "0");
+    private readonly TextBlock scheduleStatus = Ui.Text("", "Body", wrap: true);
     private bool side;
 
-    public LightingPage(KeyboardService service)
+    public LightingPage(KeyboardService service, AppSettings settings, ScheduledBrightness schedule)
     {
         this.service = service;
+        this.settings = settings;
+        this.schedule = schedule;
         mainBright = new("Brightness", 0, LightEffects.MainBrightness, 1, "", "0");
         sideBright = new("Brightness", 0, LightEffects.SideBrightness, 1, "", "0");
         speed = new("Speed", 0, LightEffects.Speed, 1, "", "0");
+        mainBright.Committed += async v => await service.Edit(b => b.WithBrightness(false, v));
+        sideBright.Committed += async v => await service.Edit(b => b.WithBrightness(true, v));
         // Rounded, because a typed value can have decimals.
-        mainBright.Committed += v => EditLight(l => l with { Brightness = (byte)Math.Round(v) });
-        sideBright.Committed += v => EditLight(l => l with { Brightness = (byte)Math.Round(v) });
         speed.Committed += v => EditLight(l => l with { Speed = (byte)Math.Round(v) });
 
         StackPanel tabs = new() { Orientation = Orientation.Horizontal };
@@ -87,8 +94,38 @@ internal sealed class LightingPage : UserControl, IPage
         page.Children.Add(bar);
         page.Children.Add(keys);
         page.Children.Add(cards.With(new Thickness(0, 14, 0, 0)));
+        page.Children.Add(ScheduleCard().With(new Thickness(0, 14, 0, 0)));
         Content = Ui.Scroll(page);
         keys.SelectionChanged += Refresh;
+    }
+
+    private Border ScheduleCard()
+    {
+        follow.Click += async (_, _) => { bool on = follow.IsChecked == true; settings.Edit(o => o with { FollowTwinkleTray = on }); await schedule.Check(); };
+        minimum.Committed += async v => { settings.Edit(o => o with { ScheduleMinimum = Math.Round(v) / 100 }); await schedule.Check(); };
+        schedule.Changed += ShowSchedule;
+        StackPanel left = new();
+        left.Children.Add(Ui.Text("Schedule", "H2").With(new Thickness(0, 0, 0, 14)));
+        left.Children.Add(follow);
+        left.Children.Add(scheduleStatus.With(new Thickness(0, 10, 24, 0)));
+        Grid row = new();
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2.4, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.Children.Add(left);
+        minimum.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(minimum, 1);
+        row.Children.Add(minimum);
+        return Ui.Card(row);
+    }
+
+    private void ShowSchedule()
+    {
+        bool on = settings.Options.FollowTwinkleTray;
+        follow.IsChecked = on;
+        minimum.Set(settings.Options.ScheduleMinimum * 100);
+        minimum.IsEnabled = on;
+        minimum.Opacity = on ? 1 : 0.35;
+        scheduleStatus.Text = on ? schedule.Status : "Dims the keys and the side strip along with your screens. The brightness you set here is used at 100%.";
     }
 
     private void AddCard(int column, string title, UIElement content)
@@ -151,6 +188,7 @@ internal sealed class LightingPage : UserControl, IPage
 
     public void Refresh()
     {
+        ShowSchedule();
         BoardState? board = service.Board;
         cards.IsEnabled = keys.IsEnabled = board is not null;
         cards.Opacity = keys.Opacity = board is null ? 0.45 : 1;
@@ -179,7 +217,11 @@ internal sealed class LightingPage : UserControl, IPage
         hex.Text = shown is Rgb value ? Format(value) : "";
         current.Background = shown is Rgb c ? Paint(c) : Brushes.Transparent;
 
-        (side ? sideBright : mainBright).Set(light.Brightness);
+        ValueSlider bright = side ? sideBright : mainBright;
+        bool fine = LightEffects.CanDim(light, side);
+        bright.SetStep(fine ? 0.01 : 1, fine ? "0.00" : "0");
+        bright.ToolTip = fine ? null : "This effect makes its own colours, so only the keyboard's whole steps work.";
+        bright.Set(board.Brightness(side));
         mainBright.Visibility = side ? Visibility.Collapsed : Visibility.Visible;
         sideBright.Visibility = side ? Visibility.Visible : Visibility.Collapsed;
         speed.Set(light.Speed);

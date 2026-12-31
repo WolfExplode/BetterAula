@@ -12,7 +12,7 @@ internal sealed class DemoKeyboard : IKeyboard
         public readonly Dictionary<int, DeadZone> DeadZones = KeyLayout.Positions.ToDictionary(p => p, _ => new DeadZone(26, 25, 0, 0));
         public readonly Dictionary<int, Rgb> Colors = KeyLayout.Positions.ToDictionary(p => p, _ => default(Rgb));
         public readonly Dictionary<int, AdvancedKey> Advanced = KeyLayout.Positions.ToDictionary(p => p, _ => AdvancedKey.None);
-        public readonly Dictionary<int, uint>[] Keymaps = Enumerable.Range(0, 3).Select(_ => KeyLayout.Keys.ToDictionary(k => k.Position, k => k.FactoryCode)).ToArray();
+        public readonly Dictionary<int, uint>[] Keymaps = Enumerable.Range(0, 3).Select(layer => KeyLayout.Positions.ToDictionary(p => p, p => KeyLayout.DefaultCode(layer, p))).ToArray();
         public readonly Dictionary<byte, Light> Lights = new()
         {
             [HeroKeyboard.MainLight] = new Light(11, 7, new Rgb(255, 255, 0), 12, 2),

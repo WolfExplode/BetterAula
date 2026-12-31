@@ -32,6 +32,8 @@ public partial class MainWindow : Window
     private readonly AppSettings settings;
     private readonly ProfileSwitcher switcher;
     private readonly KeyPresses presses;
+    private readonly Launcher launcher;
+    private readonly ScheduledBrightness schedule;
     private GlobalHotkey? hotkey;
     private static readonly IReadOnlyDictionary<int, double> NoDepths = new Dictionary<int, double>();
     private IReadOnlyDictionary<int, double> depths = NoDepths;
@@ -41,26 +43,35 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer appTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer toastTimer = new() { Interval = TimeSpan.FromSeconds(3) };
 
-    internal MainWindow(KeyboardService service, GamepadService gamepad, AppSettings settings, ProfileSwitcher switcher, bool anyKeyboard = false)
+    internal MainWindow(KeyboardService service, GamepadService gamepad, AppSettings settings, ProfileSwitcher switcher, bool anyKeyboard = false, Launcher? launcher = null, ScheduledBrightness? schedule = null)
     {
         this.service = service;
         this.gamepad = gamepad;
         this.settings = settings;
         this.switcher = switcher;
+        this.launcher = launcher ??= new Launcher(settings);
+        this.schedule = schedule ??= new ScheduledBrightness(service, settings);
         presses = new KeyPresses(anyKeyboard);
         InitializeComponent();
         service.Changed += Update;
         service.Notice += ShowToast;
         settings.Notice += ShowToast;
+        launcher.Notice += text => { if (!IsActive && NotifyFromTray is not null) NotifyFromTray(text); else ShowToast(text); };
         settings.Changed += Update;
         settings.Changed += SetHotkey;
         appTimer.Tick += async (_, _) => await switcher.Check();
-        pollTimer.Tick += async (_, _) => { ShowUpdate(Updater.Ready); await service.Tick(); };
+        pollTimer.Tick += async (_, _) =>
+        {
+            ShowUpdate(Updater.Ready);
+            // A change of level refreshes the page, which would undo what is being typed.
+            if (!IsActive || Keyboard.FocusedElement is not TextBoxBase) await this.schedule.Check();
+            await service.Tick();
+        };
         toastTimer.Tick += (_, _) => { toastTimer.Stop(); Toast.Visibility = Visibility.Collapsed; };
         StateChanged += (_, _) => UpdateMaximized();
         SizeChanged += (_, _) => UpdateCompact();
         // Not Loaded, which never comes when starting in the tray.
-        SourceInitialized += async (_, _) => { WatchKeys(); SetHotkey(); pollTimer.Start(); appTimer.Start(); await service.Tick(); };
+        SourceInitialized += async (_, _) => { WatchKeys(); SetHotkey(); this.launcher.Attach(new WindowInteropHelper(this).Handle); pollTimer.Start(); appTimer.Start(); await this.schedule.Check(); await service.Tick(); };
         Activated += (_, _) =>
         {
             service.RestartDepth();
@@ -101,7 +112,8 @@ public partial class MainWindow : Window
     private nint OnMessage(nint window, int message, nint wParam, nint lParam, ref bool handled)
     {
         if (message == 0x00FF && presses.Read(lParam)) ShowPresses(); // WM_INPUT
-        if (message == GlobalHotkey.Message && !(PageHost.Content is GamepadPage page && page.StopRecording())) gamepad.Switch(!gamepad.On);
+        if (message == GlobalHotkey.Message && wParam != GlobalHotkey.DefaultId) launcher.Pressed((int)wParam);
+        else if (message == GlobalHotkey.Message && !(PageHost.Content is GamepadPage page && page.StopRecording())) gamepad.Switch(!gamepad.On);
         if (message == 0x00A1) { LeaveTextBox(); CloseProfileMenu(); } // WM_NCLBUTTONDOWN: the title area sends no WPF mouse events
         return 0;
     }
@@ -164,10 +176,10 @@ public partial class MainWindow : Window
             pages[name] = page = name switch
             {
                 "Actuation" => new ActuationPage(service),
-                "Key map" => new KeyMapPage(service),
+                "Key map" => new KeyMapPage(service, launcher),
                 "Advanced keys" => new AdvancedPage(service),
                 "Gamepad" => new GamepadPage(service, gamepad, settings),
-                "Lighting" => new LightingPage(service),
+                "Lighting" => new LightingPage(service, settings, schedule),
                 "Profiles" => new ProfilesPage(service, settings),
                 _ => new SettingsPage(service, settings, RestartElevated)
             };
@@ -319,6 +331,8 @@ public partial class MainWindow : Window
 
     /// <summary>Set when there is a tray icon to go to; called after closing hid the window.</summary>
     internal Action? ClosedToTray { get; set; }
+    /// <summary>Shows a message while the window isn't in front. Not set without a tray icon.</summary>
+    internal Action<string>? NotifyFromTray { get; set; }
     /// <summary>Hands over to a copy running as administrator; false when Windows' prompt was declined. Not set in the demo.</summary>
     internal Func<bool>? RestartElevated { get; set; }
     private bool quitting;
@@ -340,6 +354,7 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         base.OnClosed(e);
+        launcher.Dispose();
         pollTimer.Stop();
         appTimer.Stop();
         Application.Current.Shutdown();

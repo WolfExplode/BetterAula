@@ -54,20 +54,21 @@ internal readonly record struct Hotkey(ModifierKeys Modifiers, Key Key)
 }
 
 /// <summary>Has Windows send <see cref="Message"/> to a window when the shortcut is pressed. No hook, so other keys are never seen.</summary>
-internal sealed class GlobalHotkey(nint window)
+internal sealed class GlobalHotkey(nint window, int id = GlobalHotkey.DefaultId)
 {
     public const int Message = 0x0312; // WM_HOTKEY
-    private const int Id = 1;
+    /// <summary>Comes with the message, to tell shortcuts of one window apart.</summary>
+    public const int DefaultId = 1;
     private Hotkey? current;
 
     /// <summary>Replaces the shortcut. False when another program already has it.</summary>
     public bool Set(Hotkey? hotkey)
     {
         if (hotkey == current) return true;
-        if (current is not null) _ = UnregisterHotKey(window, Id);
+        if (current is not null) _ = UnregisterHotKey(window, id);
         current = hotkey;
         // Windows uses the same modifier bits as WPF. 0x4000: holding it down counts once.
-        return hotkey is not Hotkey wanted || RegisterHotKey(window, Id, (uint)wanted.Modifiers | 0x4000, (uint)KeyInterop.VirtualKeyFromKey(wanted.Key));
+        return hotkey is not Hotkey wanted || RegisterHotKey(window, id, (uint)wanted.Modifiers | 0x4000, (uint)KeyInterop.VirtualKeyFromKey(wanted.Key));
     }
 
     [DllImport("user32.dll", SetLastError = true)] private static extern bool RegisterHotKey(nint window, int id, uint modifiers, uint key);

@@ -18,7 +18,9 @@ internal static class Snapshot
         KeyboardService service = new(() => present ? new DemoKeyboard() : null, Path.Combine(folder, "data"));
         GamepadService gamepad = new(service, () => throw new DriverMissingException(), _ => throw new InvalidOperationException());
         AppSettings settings = new(Path.Combine(folder, "data"));
-        MainWindow window = new(service, gamepad, settings, new ProfileSwitcher(service, settings, () => null))
+        string twinkle = Path.Combine(folder, "data", "twinkle.json");
+        ScheduledBrightness schedule = new(service, settings, twinkle);
+        MainWindow window = new(service, gamepad, settings, new ProfileSwitcher(service, settings, () => null), schedule: schedule)
         {
             Width = small ? 1040 : 1320, Height = small ? 680 : 840, WindowStartupLocation = WindowStartupLocation.Manual,
             Left = -30000, Top = 0, ShowActivated = false, ShowInTaskbar = false
@@ -51,6 +53,11 @@ internal static class Snapshot
         await Shot("keymap");
         window.Page<KeyMapPage>().Show(0, 101);
         await Shot("keymap-selected");
+        uint notes = Launcher.Triggers[^1];
+        settings.Edit(o => o with { Programs = o.Programs.Add(notes, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "notepad.exe")) });
+        await service.Edit(b => b.WithKey(1, [62], _ => notes));
+        window.Page<KeyMapPage>().Show(1, 62);
+        await Shot("keymap-launch");
         await service.Edit(b => b.WithAdvanced(43, AdvancedKey.SnapTap(43, 45, SnapTapMode.LastWins)).WithAdvanced(42, AdvancedKey.ModTap(42, 0x29, 0x10000, 200)));
         window.Navigate("Advanced keys");
         await Shot("advanced");
@@ -79,6 +86,13 @@ internal static class Snapshot
         await service.Edit(b => (b with { MainLight = b.MainLight with { Mode = LightEffects.PerKey } })
             .WithColor(KeyLayout.Positions, new Rgb(0, 40, 90)).WithColor([30, 43, 44, 45], new Rgb(255, 180, 0)));
         await Shot("lighting-perkey");
+        ((System.Windows.Controls.ScrollViewer)window.Page<LightingPage>().Content).ScrollToEnd();
+        await Shot("lighting-schedule-off");
+        Directory.CreateDirectory(Path.GetDirectoryName(twinkle)!);
+        File.WriteAllText(twinkle, """{"adjustmentTimes":[{"time":"07:00","brightness":60}]}""");
+        settings.Edit(o => o with { FollowTwinkleTray = true });
+        await schedule.Check();
+        await Shot("lighting-schedule");
         window.Navigate("Profiles");
         await Shot("profiles");
         string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);

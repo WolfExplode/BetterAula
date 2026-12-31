@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json;
 using BetterAula.Input;
 
@@ -13,6 +14,12 @@ internal sealed record AppOptions
     public bool RunAsAdmin { get; init; }
     /// <summary>Switches the virtual controller on and off from any program.</summary>
     public Hotkey? GamepadHotkey { get; init; }
+    /// <summary>Dim the lighting along with Twinkle Tray's schedule; see <see cref="ScheduledBrightness"/>.</summary>
+    public bool FollowTwinkleTray { get; init; }
+    /// <summary>The least the schedule dims to, from 0 to 1, as a share of the chosen brightness.</summary>
+    public double ScheduleMinimum { get; init; } = 0.1;
+    /// <summary>Programs that keys open; see <see cref="Launcher"/>.</summary>
+    public ImmutableDictionary<uint, string> Programs { get; init; } = ImmutableDictionary<uint, string>.Empty;
 }
 
 /// <summary>Loads and saves <see cref="AppOptions"/>. For the UI thread.</summary>

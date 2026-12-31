@@ -156,6 +156,7 @@ public partial class App : Application
         ];
         service.Changed += Describe;
         Describe();
+        window.NotifyFromTray = text => icon.ShowBalloon("BetterAula", text);
         window.ClosedToTray = () =>
         {
             if (settings.Options.TrayHintShown) return;

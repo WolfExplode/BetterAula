@@ -8,7 +8,7 @@ using BetterAula.Core;
 
 namespace BetterAula.Views;
 
-/// <summary>The 84 keys, drawn to scale. Click selects, Ctrl or Shift+click adds, dragging selects a box, Ctrl+A selects all.</summary>
+/// <summary>The 84 keys, drawn to scale. Click selects, Ctrl or Shift+click adds, dragging selects a box, Ctrl+A selects all. Right-clicking a key outside the selection selects it.</summary>
 internal sealed class KeyboardView : Border
 {
     private const double Unit = 58, Gap = 5;
@@ -55,6 +55,12 @@ internal sealed class KeyboardView : Border
         canvas.Children.Add(box);
         Child = new Viewbox { Child = canvas, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both, MaxHeight = 420 };
         canvas.MouseLeftButtonDown += Press;
+        canvas.MouseRightButtonDown += (_, e) =>
+        {
+            if (ContextMenu is null) return;
+            Focus();
+            if (KeyAt(e.OriginalSource) is int key && !selected.Contains(key)) Select([key]);
+        };
         canvas.MouseMove += Drag;
         canvas.MouseLeftButtonUp += (_, _) => canvas.ReleaseMouseCapture();
         canvas.LostMouseCapture += (_, _) => { dragFrom = null; box.Visibility = Visibility.Collapsed; };

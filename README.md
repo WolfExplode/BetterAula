@@ -12,10 +12,10 @@ BetterAula keeps your profiles on the PC and writes the active one to the keyboa
 **Settings → Run as administrator** (off by default) restarts the app elevated, and Windows asks each time you open it. Together with *Start with Windows* it uses a scheduled task instead, so signing in shows no prompt.
 
 - **Actuation:** actuation point (0.10–3.40 mm), Rapid Trigger and dead zones, for all keys or only the selected ones.
-- **Key map:** what each key sends on the Main, Fn and Fn1 layers, including media keys, mouse buttons and shortcuts.
+- **Key map:** what each key sends on the Main, Fn and Fn1 layers, including media keys, mouse buttons and shortcuts. Right-click one or more selected keys on Fn or Fn1 and choose **Clear** to remove their bindings, or **Reset to default** to bring the factory ones back. Keys can also open programs; see [Launching programs](#launching-programs).
 - **Advanced keys:** snap tap (SOCD), mod-tap and toggle keys on the main layer, with one-click presets.
 - **Gamepad:** a virtual Xbox 360 controller whose sticks and triggers follow how far down the keys are.
-- **Lighting:** effects, colour, brightness and speed for the keys and the side strip, plus per-key colours.
+- **Lighting:** effects, colour, brightness and speed for the keys and the side strip, plus per-key colours. Brightness goes between the keyboard's whole steps by dimming the colour, for effects that use the colour you choose. The on-board profiles only store the dimmed colour.
 - **Profiles:** as many as you like, one per application, with automatic switching, copying and linking. The keyboard's own memory can be used too.
 - **Settings:** Windows key lock, Mac mode, debounce, automatic calibration.
 
@@ -24,6 +24,26 @@ While the app is in front, each key fills from the top as you press it, straight
 - The fill is a share of the sensor's calibrated range, not millimetres, because the sensor doesn't respond evenly along the travel.
 - Fn, media keys, shortcuts and some advanced keys fill but stay dim, because Windows doesn't report them as that key.
 - A key without a saved calibration just lights up whole while pressed.
+
+### Following Twinkle Tray's schedule
+
+**Lighting → Follow Twinkle Tray's schedule** dims the keys and the side strip along with the time-of-day brightness set in Twinkle Tray.
+
+- The brightness you choose on the Lighting page is what you get at 100%. With the schedule at 70, the keyboard gets 70% of it. Your profiles keep the brightness you chose.
+- **Never dim below** sets the least light left at night. It also covers the times when Twinkle Tray's hardware brightness is 0 and only its software dimming goes further down. At 0% the lighting goes off.
+- The schedule is read from `%APPDATA%\twinkle-tray\settings.json`, so changes you make there are followed within seconds. Twinkle Tray doesn't have to be running, but BetterAula does. Portable copies of Twinkle Tray keep that file elsewhere and aren't found.
+- Fixed times, sun times, and the gradual (linear) and stepped modes work. Per-display brightness is ignored; the point's main value is used.
+- Fades go in steps of 5% to limit how often the keyboard is written to. Effects that make their own colours only have the keyboard's whole steps.
+- Pausing the schedule in Twinkle Tray brings back the full brightness. On-board memory isn't dimmed. After quitting BetterAula the keyboard stays at its last brightness.
+
+### Launching programs
+
+On the Key map page, select a key and use **Choose a program…** under *Launch application*. It takes programs, shortcuts, scripts and any other file.
+
+- BetterAula has to be running, in the tray is enough. Turn on *Start with Windows* so it always is.
+- The keyboard can't open programs itself. Each program gets a shortcut that the key sends: Ctrl+Shift+Alt with F1 to F12, then with 1 to 0. That makes 22 programs, shared by all profiles. Windows passes the shortcut to BetterAula, without a keyboard hook. Without BetterAula the key just sends the shortcut.
+- Right-click a program in the list to remove it, once no key opens it.
+- With *Run as administrator* on, programs are opened through Explorer so they don't run as administrator too.
 
 ### Profiles
 
@@ -86,7 +106,7 @@ dotnet run --project tests\BetterAula.Tests     # tests, simulated keyboard
 ```
 src/BetterAula/Core/       BoardState (all settings as one value, and the only write path), key layout, codes, effects
 src/BetterAula/Device/     HID access, packet format, the real and simulated keyboards
-src/BetterAula/Services/   KeyboardService: connection, edits, undo; GamepadService: key depth to controller; ProfileStore; ProfileSwitcher
+src/BetterAula/Services/   KeyboardService: connection, edits, undo; GamepadService: key depth to controller; ProfileStore; ProfileSwitcher; ScheduledBrightness
 src/BetterAula/Input/      the window picker, the on/off shortcut, key blocking, and the hooks they use
 src/BetterAula/Views/      WPF pages, tray icon
 ```
